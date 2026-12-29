@@ -1,120 +1,110 @@
 /**
- * 最小 PNG を zlib だけで書く（追加パッケージなし）。
+ * アイコンを作り直す: npm run icons
+ * 絵はこのファイルの SVG が元。PNG は Chrome の canvas で書き出す（追加パッケージなし）。
  */
-import { deflateSync } from 'node:zlib';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const BG = [0x0b, 0x12, 0x20];
-const FELT = [0x1f, 0xa3, 0x7a];
-const INK = [0xe8, 0xed, 0xf7];
+const CHROME =
+  process.env.CHROME_PATH ??
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
-function crcTable() {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
+const INK = '#143F30';
+const RED = '#C44747';
+const GOLD = '#F2B84B';
+
+const at = (x, y, scale) => `transform="translate(${x} ${y}) scale(${scale})"`;
+const spade = (x, y, scale, fill) =>
+  `<path ${at(x, y, scale)} fill="${fill}" d="M0-50C8-34 46-14 46 14C46 34 30 44 16 42C10 41 6 38 4 34C5 46 9 54 16 60H-16C-9 54-5 46-4 34C-6 38-10 41-16 42C-30 44-46 34-46 14C-46-14-8-34 0-50Z"/>`;
+const heart = (x, y, scale, fill) =>
+  `<path ${at(x, y, scale)} fill="${fill}" d="M0 52C-10 36-50 14-50-14C-50-34-36-46-22-46C-11-46-3-40 0-31C3-40 11-46 22-46C36-46 50-34 50-14C50 14 10 36 0 52Z"/>`;
+const diamond = (x, y, scale, fill) =>
+  `<path ${at(x, y, scale)} fill="${fill}" d="M0-54L40 0L0 54L-40 0Z"/>`;
+const club = (x, y, scale, fill) =>
+  `<g ${at(x, y, scale)} fill="${fill}"><circle cy="-26" r="23"/><circle cx="-25" cy="10" r="23"/><circle cx="25" cy="10" r="23"/><path d="M-6-10H6C5 30 9 46 18 56H-18C-9 46-5 30-6-10Z"/></g>`;
+
+const FELT = '#1B5440';
+const FELT_LIGHT = '#27705A';
+
+/** 背景。ホームのカードと同じ、卓の楕円を敷く（グラデーションは PNG が重くなるので使わない）。 */
+const table = `<ellipse cx="256" cy="250" rx="292" ry="196" fill="${FELT_LIGHT}"/>`;
+
+/** ポットを表すチップ。 */
+function chip(cx, cy, r) {
+  const notches = Array.from(
+    { length: 8 },
+    (_, i) =>
+      `<rect x="${-r * 0.13}" y="${-r}" width="${r * 0.26}" height="${r * 0.24}" transform="rotate(${i * 45})"/>`,
+  ).join('');
+  return `<g transform="translate(${cx} ${cy})"><circle r="${r * 1.1}" fill="${INK}"/><circle r="${r}" fill="${GOLD}"/><clipPath id="edge"><circle r="${r}"/></clipPath><g clip-path="url(#edge)" fill="#fff">${notches}</g><circle r="${r * 0.64}" fill="${INK}"/></g>${spade(cx, cy - 2, r * 0.0084, '#fff')}`;
 }
 
-const CRC = crcTable();
-
-function crc32(bytes) {
-  let c = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) {
-    const b = bytes[i] ?? 0;
-    const idx = (c ^ b) & 0xff;
-    c = (CRC[idx] ^ (c >>> 8)) >>> 0;
-  }
-  return (c ^ 0xffffffff) >>> 0;
+/** オマハの手札 4 枚。 */
+function hand() {
+  const suits = [spade, heart, club, diamond];
+  return [-27, -9, 9, 27]
+    .map(
+      (angle, i) =>
+        `<g transform="rotate(${angle} 256 470)"><rect x="190" y="92" width="132" height="200" rx="20" fill="#fff" stroke="${INK}" stroke-width="9"/>${suits[i](227, 138, 0.5, i % 2 === 1 ? RED : INK)}</g>`,
+    )
+    .join('');
 }
 
-function chunk(type, data) {
-  const out = new Uint8Array(12 + data.length);
-  const view = new DataView(out.buffer);
-  view.setUint32(0, data.length);
-  out[4] = type.charCodeAt(0);
-  out[5] = type.charCodeAt(1);
-  out[6] = type.charCodeAt(2);
-  out[7] = type.charCodeAt(3);
-  out.set(data, 8);
-  const crcBytes = out.subarray(4, 8 + data.length);
-  view.setUint32(8 + data.length, crc32(crcBytes));
-  return out;
+const svg = (body) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">${body}</svg>`;
+const art = `${hand()}${chip(256, 350, 104)}`;
+const background = `<rect width="512" height="512" fill="${FELT}"/>${table}`;
+
+const full = svg(background + art);
+// Android は中央の円（直径 80%）の外が切れることがある
+const maskable = svg(
+  `${background}<g transform="translate(256 256) scale(0.76) translate(-256 -272)">${art}</g>`,
+);
+// タブは 16px まで縮むので、チップだけにする
+const favicon = svg(
+  `<rect width="512" height="512" rx="112" fill="${FELT_LIGHT}"/>${chip(256, 256, 200)}`,
+);
+
+/** SVG を指定サイズの PNG にする。 */
+function render(source, size) {
+  const dir = mkdtempSync(join(tmpdir(), 'plo-icon-'));
+  const page = join(dir, 'icon.html');
+  const uri = `data:image/svg+xml;base64,${Buffer.from(source).toString('base64')}`;
+  writeFileSync(
+    page,
+    `<body><script>const i=new Image();i.onload=()=>{const c=document.createElement('canvas');c.width=c.height=${size};const x=c.getContext('2d',{alpha:false});x.imageSmoothingQuality='high';x.drawImage(i,0,0,${size},${size});document.body.textContent=c.toDataURL('image/png')};i.src='${uri}'</script></body>`,
+  );
+  const dom = execFileSync(
+    CHROME,
+    [
+      '--headless=new',
+      '--disable-gpu',
+      '--virtual-time-budget=2000',
+      `--user-data-dir=${join(dir, 'profile')}`,
+      '--dump-dom',
+      pathToFileURL(page).href,
+    ],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+  );
+  const data = /data:image\/png;base64,([A-Za-z0-9+/=]+)<\/body>/.exec(
+    dom,
+  )?.[1];
+  if (!data) throw new Error(`failed to render ${size}px icon`);
+  return Buffer.from(data, 'base64');
 }
 
-function png(size) {
-  const stride = 1 + size * 3;
-  const raw = new Uint8Array(stride * size);
-  const cx = (size - (size % 2)) / 2;
-  const cy = cx;
-  const outer = (size * 42 - (size * 42) % 100) / 100;
-  const inner = (size * 32 - (size * 32) % 100) / 100;
-  const pip = size < 80 ? 2 : (size * 4 - (size * 4) % 100) / 100;
-  for (let y = 0; y < size; y++) {
-    const row = y * stride;
-    raw[row] = 0;
-    for (let x = 0; x < size; x++) {
-      const dx = x - cx;
-      const dy = y - cy;
-      const d2 = dx * dx + dy * dy;
-      let r = BG[0];
-      let g = BG[1];
-      let b = BG[2];
-      if (d2 <= outer * outer && d2 >= inner * inner) {
-        r = FELT[0];
-        g = FELT[1];
-        b = FELT[2];
-      } else if (d2 < inner * inner) {
-        r = INK[0];
-        g = INK[1];
-        b = INK[2];
-      }
-      const i = row + 1 + x * 3;
-      raw[i] = r ?? 0;
-      raw[i + 1] = g ?? 0;
-      raw[i + 2] = b ?? 0;
-    }
-  }
-  const pips = [
-    [cx, cy - (inner - (inner % 3)) / 2],
-    [cx, cy + (inner - (inner % 3)) / 2],
-    [cx - (inner - (inner % 3)) / 2, cy],
-    [cx + (inner - (inner % 3)) / 2, cy],
-  ];
-  for (const [px, py] of pips) {
-    for (let y = 0; y < size; y++) {
-      for (let x = 0; x < size; x++) {
-        const dx = x - px;
-        const dy = y - py;
-        if (dx * dx + dy * dy <= pip * pip) {
-          const i = y * stride + 1 + x * 3;
-          raw[i] = FELT[0];
-          raw[i + 1] = FELT[1];
-          raw[i + 2] = FELT[2];
-        }
-      }
-    }
-  }
-  const ihdr = new Uint8Array(13);
-  const ihdrView = new DataView(ihdr.buffer);
-  ihdrView.setUint32(0, size);
-  ihdrView.setUint32(4, size);
-  ihdr[8] = 8;
-  ihdr[9] = 2;
-  const idat = deflateSync(raw, { level: 9 });
-  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', new Uint8Array())]);
+const files = {
+  'favicon.svg': favicon,
+  'icon-192.png': render(full, 192),
+  'icon-512.png': render(full, 512),
+  'icon-maskable-512.png': render(maskable, 512),
+  'apple-touch-icon.png': render(full, 180),
+};
+for (const [name, content] of Object.entries(files)) {
+  writeFileSync(join(PUBLIC, name), content);
+  console.log(name, content.length);
 }
-
-const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
-mkdirSync(dir, { recursive: true });
-writeFileSync(join(dir, 'icon-192.png'), png(192));
-writeFileSync(join(dir, 'icon-512.png'), png(512));
-writeFileSync(join(dir, 'apple-touch-icon.png'), png(180));
-console.log('wrote public/icon-192.png public/icon-512.png public/apple-touch-icon.png');
