@@ -9,7 +9,8 @@ export function browserPathToHashUrl(
   baseUrl: string,
 ): string | null {
   if (hash.length > 1) return null;
-  const base = baseUrl === '/' || baseUrl === '' ? '' : baseUrl.replace(/\/$/, '');
+  const base =
+    baseUrl === '/' || baseUrl === '' ? '' : baseUrl.replace(/\/$/, '');
   if (base !== '' && !pathname.startsWith(base)) return null;
   const rest = base === '' ? pathname : pathname.slice(base.length);
   const path = rest === '' ? '/' : rest;

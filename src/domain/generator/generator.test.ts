@@ -58,9 +58,9 @@ describe('validateScenario', () => {
 
   it('負のポットは false', () => {
     const question = generateQuestion(1, SETTINGS, 7);
-    expect(
-      validateScenario({ ...question.scenario, potBefore: -1 }),
-    ).toBe(false);
+    expect(validateScenario({ ...question.scenario, potBefore: -1 })).toBe(
+      false,
+    );
   });
 });
 
@@ -145,9 +145,7 @@ describe('レベル制約', () => {
       const { scenario } = generateQuestion(6, SETTINGS, seed);
       const result = analyze(scenario);
       expect(
-        result.isAllIn ||
-          scenario.potBefore > 0 ||
-          scenario.stake.bb >= 100,
+        result.isAllIn || scenario.potBefore > 0 || scenario.stake.bb >= 100,
       ).toBe(true);
     }
   });
@@ -240,7 +238,8 @@ describe('バリエーション', () => {
       for (const level of [4, 5, 6] as const) {
         const heroCounts = new Map<SeatId, number>();
         for (let seed = 1; seed <= 400; seed++) {
-          const hero = generateQuestion(level, SETTINGS, seed).scenario.heroSeat;
+          const hero = generateQuestion(level, SETTINGS, seed).scenario
+            .heroSeat;
           heroCounts.set(hero, (heroCounts.get(hero) ?? 0) + 1);
         }
         expect(heroCounts.size).toBeGreaterThanOrEqual(2);
@@ -284,8 +283,14 @@ describe('P1-4 設定反映', () => {
 
   it('straddle single ではダブルストラドルを出さない', () => {
     for (let seed = 1; seed <= 80; seed++) {
-      const { scenario } = generateQuestion(3, { ...SETTINGS, straddle: 'single' }, seed);
-      const n = scenario.actionLog.filter((entry) => entry.type === 'straddle').length;
+      const { scenario } = generateQuestion(
+        3,
+        { ...SETTINGS, straddle: 'single' },
+        seed,
+      );
+      const n = scenario.actionLog.filter(
+        (entry) => entry.type === 'straddle',
+      ).length;
       expect(n).toBe(1);
     }
   });
@@ -299,7 +304,9 @@ describe('P1-4 設定反映', () => {
       const { scenario } = generateQuestion(level, withAnte, 11);
       expect(scenario.potBefore).toBeGreaterThanOrEqual(scenario.seats.length);
       if (scenario.street === 'preflop') {
-        expect(scenario.actionLog.some((entry) => entry.type === 'ante')).toBe(true);
+        expect(scenario.actionLog.some((entry) => entry.type === 'ante')).toBe(
+          true,
+        );
       }
     }
   });

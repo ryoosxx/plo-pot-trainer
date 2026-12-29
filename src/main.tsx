@@ -15,6 +15,8 @@ if (hashUrl !== null) {
   window.location.replace(hashUrl);
 } else {
   registerSW({ immediate: true });
+  // 端末の空きが減っても、成績を消されにくくする
+  void navigator.storage?.persist?.();
 
   const root = document.getElementById('root');
   if (!root) {

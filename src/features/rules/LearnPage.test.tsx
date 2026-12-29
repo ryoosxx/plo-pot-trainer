@@ -1,22 +1,24 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { LearnPage } from './LearnPage';
-import { strings } from '../../lib/strings';
 
 describe('LearnPage', () => {
-  it('数値を変えると最大レイズ額が変わる', () => {
+  it('人数と席を変えると計算過程が変わる', () => {
     render(
       <MemoryRouter>
         <LearnPage />
       </MemoryRouter>,
     );
-    const before = screen.getByText(new RegExp(`${strings.learn.result}:`)).textContent;
-    const plusButtons = screen.getAllByRole('button', { name: '＋' });
-    const raisePlus = plusButtons[0];
-    expect(raisePlus).toBeDefined();
-    if (!raisePlus) return;
-    fireEvent.click(raisePlus);
-    const after = screen.getByText(new RegExp(`${strings.learn.result}:`)).textContent;
-    expect(after).not.toBe(before);
+    const breakdown = screen.getByTestId('breakdown');
+    // PF-08: UTG 7、コール 1 人、BB
+    expect(breakdown).toHaveTextContent('レイズ合計29');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'コールした人数を減らす' }),
+    );
+    // PF-07
+    expect(breakdown).toHaveTextContent('レイズ合計22');
+    fireEvent.click(screen.getByRole('button', { name: 'SB' }));
+    // PF-09
+    expect(breakdown).toHaveTextContent('レイズ合計23');
   });
 });

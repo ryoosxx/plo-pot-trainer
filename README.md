@@ -24,3 +24,6 @@ npm install
 | `npm run typecheck` | TypeScript の型チェック |
 | `npm run lint` | ESLint |
 | `npm run format` | Prettier で整形 |
+| `npm run offline-smoke` | 本番ビルドがオフラインで完走できるか確認（`build` と `preview` の後に実行。Chrome が必要） |
+
+`main` に push すると、lint とテストを通ったものだけが自動で公開されます。

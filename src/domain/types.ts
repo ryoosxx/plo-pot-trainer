@@ -2,16 +2,7 @@
 export type Chips = number;
 
 export type SeatId =
-  | 'SB'
-  | 'BB'
-  | 'STR'
-  | 'UTG'
-  | 'UTG1'
-  | 'MP'
-  | 'LJ'
-  | 'HJ'
-  | 'CO'
-  | 'BTN';
+  'SB' | 'BB' | 'STR' | 'UTG' | 'UTG1' | 'MP' | 'LJ' | 'HJ' | 'CO' | 'BTN';
 
 export type Street = 'preflop' | 'flop' | 'turn' | 'river';
 
@@ -20,14 +11,7 @@ export type Level = 1 | 2 | 3 | 4 | 5 | 6;
 export type AnteType = 'none' | 'bb' | 'all';
 
 export type ActionType =
-  | 'ante'
-  | 'post'
-  | 'straddle'
-  | 'fold'
-  | 'check'
-  | 'call'
-  | 'bet'
-  | 'raise';
+  'ante' | 'post' | 'straddle' | 'fold' | 'check' | 'call' | 'bet' | 'raise';
 
 export type MistakeKind =
   | 'forgot_own_investment'
@@ -35,6 +19,7 @@ export type MistakeKind =
   | 'used_pot_after_call'
   | 'missed_trail'
   | 'off_by_blind'
+  | 'ignored_stack'
   | 'unknown';
 
 export interface Stake {
@@ -62,14 +47,6 @@ export interface ActionEntry {
   amountTo?: Chips;
 }
 
-export type StepKey = 'totalPot' | 'maxAdd' | 'raiseTo';
-
-export interface ExplanationStep {
-  key: StepKey;
-  expression: string;
-  value: Chips;
-}
-
 export interface Scenario {
   street: Street;
   seats: Seat[];
@@ -91,10 +68,16 @@ export interface PotLimitResult {
   heroInvested: Chips;
   toCall: Chips;
   trail: Chips;
+  /** コール額の 2 倍。 */
+  doubleCall: Chips;
+  /** 現在のベット額の 3 倍（暗算ショートカット 3C + trail 用）。 */
+  tripleBet: Chips;
+  /** スタック上限を適用する前の最大追加額・最大レイズ額。 */
+  uncappedAddChips: Chips;
+  uncappedRaiseTo: Chips;
   maxRaiseTo: Chips;
   maxAddChips: Chips;
   minRaiseTo: Chips;
   /** スタック上限でクランプされたか。 */
   isAllIn: boolean;
-  steps: ExplanationStep[];
 }

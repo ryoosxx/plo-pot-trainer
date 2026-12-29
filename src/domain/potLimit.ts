@@ -1,6 +1,5 @@
 import type {
   Chips,
-  ExplanationStep,
   MistakeKind,
   PotLimitResult,
   Scenario,
@@ -92,15 +91,16 @@ export function analyze(s: Scenario): PotLimitResult {
   const h = contributionOf(s, s.heroSeat);
   const callAmount = C > h ? C - h : 0;
   const trail = P - C - h;
-  const unclamped = h + P + 2 * callAmount;
+  const doubleCall = 2 * callAmount;
+  const uncappedAddChips = P + doubleCall;
+  const uncappedRaiseTo = h + uncappedAddChips;
 
   const hero = findHero(s);
-  let raiseTo = unclamped;
+  let raiseTo = uncappedRaiseTo;
   let isAllIn = false;
   if (hero !== undefined) {
-    const remaining = hero.stack - h;
-    const cap = remaining > 0 ? h + remaining : h;
-    if (unclamped > cap) {
+    const cap = hero.stack > h ? hero.stack : h;
+    if (uncappedRaiseTo > cap) {
       raiseTo = cap;
       isAllIn = true;
     }
@@ -108,30 +108,6 @@ export function analyze(s: Scenario): PotLimitResult {
 
   const addChips = raiseTo - h;
   const minTo = C + s.lastRaiseSize;
-  const unclampedAdd = P + 2 * callAmount;
-
-  const addExpression =
-    isAllIn && unclampedAdd !== addChips
-      ? `${P} + 2×${callAmount} = ${unclampedAdd} → ${addChips}`
-      : `${P} + 2×${callAmount}`;
-
-  const steps: ExplanationStep[] = [
-    {
-      key: 'totalPot',
-      expression: `${P}`,
-      value: P,
-    },
-    {
-      key: 'maxAdd',
-      expression: addExpression,
-      value: addChips,
-    },
-    {
-      key: 'raiseTo',
-      expression: `${addChips} + ${h}`,
-      value: raiseTo,
-    },
-  ];
 
   return {
     totalPot: P,
@@ -139,11 +115,14 @@ export function analyze(s: Scenario): PotLimitResult {
     heroInvested: h,
     toCall: callAmount,
     trail,
+    doubleCall,
+    tripleBet: 3 * C,
+    uncappedAddChips,
+    uncappedRaiseTo,
     maxRaiseTo: raiseTo,
     maxAddChips: addChips,
     minRaiseTo: minTo,
     isAllIn,
-    steps,
   };
 }
 
@@ -154,6 +133,8 @@ export function analyze(s: Scenario): PotLimitResult {
 export function diagnose(s: Scenario, userAnswer: Chips): MistakeKind | null {
   const result = analyze(s);
   if (userAnswer === result.maxRaiseTo) return null;
+  if (result.isAllIn && userAnswer === result.uncappedRaiseTo)
+    return 'ignored_stack';
 
   if (
     result.heroInvested > 0 &&
@@ -167,7 +148,7 @@ export function diagnose(s: Scenario, userAnswer: Chips): MistakeKind | null {
   if (userAnswer === result.totalPot + result.toCall) {
     return 'used_pot_after_call';
   }
-  if (userAnswer === 3 * result.currentBet) {
+  if (result.currentBet > 0 && userAnswer === result.tripleBet) {
     return 'missed_trail';
   }
 

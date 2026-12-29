@@ -1,39 +1,29 @@
 import { useEffect, useRef } from 'react';
 
+/** この回のアクションを横に流して並べる。最新だけ濃く出す。 */
 export function ActionLog({ items }: { items: readonly string[] }) {
-  const ref = useRef<HTMLUListElement>(null);
+  const ref = useRef<HTMLOListElement>(null);
 
   useEffect(() => {
     const el = ref.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
+    if (el) el.scrollTop = el.scrollHeight;
   }, [items]);
 
-  if (items.length === 0) {
-    return (
-      <ul
-        data-testid="action-log"
-        className="h-full min-h-0 overflow-y-auto py-1 text-center text-sm tabular-nums text-muted"
-      />
-    );
-  }
   return (
-    <ul
+    <ol
       ref={ref}
       data-testid="action-log"
-      className="h-full min-h-0 space-y-0.5 overflow-y-auto overscroll-y-contain py-1 text-center text-sm tabular-nums"
+      aria-live="polite"
+      className="flex h-10 flex-wrap content-end justify-center gap-x-3 overflow-y-auto overscroll-y-contain text-sm leading-5 tabular-nums text-muted"
     >
-      {items.map((item, index) => {
-        const latest = index === items.length - 1;
-        return (
-          <li
-            key={`${index}-${item}`}
-            className={latest ? 'text-ink' : 'text-muted'}
-          >
-            {item}
-          </li>
-        );
-      })}
-    </ul>
+      {items.map((item, index) => (
+        <li
+          key={`${index}-${item}`}
+          className={index === items.length - 1 ? 'font-bold text-ink' : ''}
+        >
+          {item}
+        </li>
+      ))}
+    </ol>
   );
 }

@@ -15,7 +15,9 @@ describe('replayLog', () => {
     const len = q.scenario.actionLog.length;
     const cut = len > 2 ? len - 1 : len;
     const partial = replayLog(q.scenario, cut);
-    expect(analyze(partial).totalPot).toBeLessThanOrEqual(analyze(q.scenario).totalPot);
+    expect(analyze(partial).totalPot).toBeLessThanOrEqual(
+      analyze(q.scenario).totalPot,
+    );
     expect(partial.actionLog).toHaveLength(cut);
   });
 });

@@ -49,21 +49,26 @@ export const useStatsStore = create<StatsState>()(
       summaries: [],
       meta: DEFAULT_META,
       addSession: (session) => {
-        const nextSessions = [session, ...get().sessions].slice(0, MAX_SESSIONS);
-        const nextMeta = session.completed
-          ? applyStreak(get().meta, session.records)
-          : get().meta;
-        let nextSummaries = get().summaries;
-        if (session.completed && session.records.length > 0) {
-          nextSummaries = upsertSummary(
-            nextSummaries,
-            summarizeSession(session),
-            MAX_SUMMARIES,
-          );
-        }
-        set({ sessions: nextSessions, summaries: nextSummaries, meta: nextMeta });
+        const { sessions, summaries, meta } = get();
+        const saved = sessions.find((item) => item.id === session.id);
+        const others = sessions.filter((item) => item.id !== session.id);
+        // 同じセッションの保存し直しでは、増えた分だけを連続正解に数える
+        const added = session.records.slice(saved?.records.length ?? 0);
+        set({
+          sessions: [session, ...others].slice(0, MAX_SESSIONS),
+          summaries:
+            session.completed && session.records.length > 0
+              ? upsertSummary(
+                  summaries,
+                  summarizeSession(session),
+                  MAX_SUMMARIES,
+                )
+              : summaries,
+          meta: session.completed ? applyStreak(meta, added) : meta,
+        });
       },
-      resetStats: () => set({ sessions: [], summaries: [], meta: DEFAULT_META }),
+      resetStats: () =>
+        set({ sessions: [], summaries: [], meta: DEFAULT_META }),
     }),
     {
       name: SESSIONS_KEY,
@@ -72,13 +77,18 @@ export const useStatsStore = create<StatsState>()(
         getItem: () => {
           const sessions = decodeSessions(localStorage.getItem(SESSIONS_KEY));
           const meta = decodeMeta(localStorage.getItem(META_KEY));
-          const summaries = decodeSummaries(localStorage.getItem(SUMMARIES_KEY));
+          const summaries = decodeSummaries(
+            localStorage.getItem(SUMMARIES_KEY),
+          );
           const notice = sessions.notice ?? meta.notice ?? summaries.notice;
           const error = sessions.error ?? meta.error ?? summaries.error;
           if (notice) {
             usePersistNoticeStore.getState().notify(notice, error);
           }
-          const nextSummaries = hydrateSummaries(summaries.value, sessions.value);
+          const nextSummaries = hydrateSummaries(
+            summaries.value,
+            sessions.value,
+          );
           if (sessions.notice !== 'corrupt' && meta.notice !== 'corrupt') {
             writeStatsToLocalStorage(sessions.value, meta.value, nextSummaries);
           }

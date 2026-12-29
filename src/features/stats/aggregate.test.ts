@@ -1,8 +1,21 @@
-import { DEFAULT_META, DEFAULT_SETTINGS, type SessionResult } from '../../store/schema';
-import { aggregateSessions, applyStreak, summarizeSession, summariesFromSessions, totalsFromSummaries } from './aggregate';
+import type { Level, MistakeKind } from '../../domain/types';
+import {
+  DEFAULT_META,
+  DEFAULT_SETTINGS,
+  type DrillMode,
+  type SessionResult,
+} from '../../store/schema';
+import {
+  aggregateSessions,
+  applyStreak,
+  summarizeSession,
+  summariesFromSessions,
+  totalsFromSummaries,
+} from './aggregate';
 
 function session(
-  partial: Partial<SessionResult> & Pick<SessionResult, 'id' | 'completed' | 'records'>,
+  partial: Partial<SessionResult> &
+    Pick<SessionResult, 'id' | 'completed' | 'records'>,
 ): SessionResult {
   return {
     mode: 'max-raise',
@@ -111,11 +124,69 @@ describe('aggregateSessions', () => {
   });
 });
 
+describe('種類ごとの集計', () => {
+  const record = (
+    mode: DrillMode,
+    level: Level | null,
+    mistake: MistakeKind | null,
+  ) => ({
+    questionId: `${mode}-${level}-${mistake}`,
+    seed: 1,
+    level,
+    mode,
+    answer: 7,
+    input: mistake === null ? 7 : 1,
+    correct: mistake === null,
+    elapsedMs: 1000,
+    timedOut: false,
+    mistake,
+    at: '2026-09-08T01:00:00.000Z',
+  });
+  const sessions = [
+    session({
+      id: 'mixed',
+      completed: true,
+      records: [
+        record('max-raise', 1, null),
+        record('max-raise', 2, 'forgot_own_investment'),
+        record('max-raise', 2, 'forgot_own_investment'),
+        record('max-raise', 2, 'missed_trail'),
+        record('max-raise', 2, 'unknown'),
+        record('triple', null, null),
+      ],
+    }),
+  ];
+  const now = new Date('2026-09-08T12:00:00.000Z');
+
+  it('3 倍の成績はレベル別に混ざらない', () => {
+    const all = aggregateSessions(sessions, DEFAULT_META, now);
+    expect(all.totalQuestions).toBe(6);
+    expect(all.byLevel.find((row) => row.level === 1)?.total).toBe(1);
+  });
+
+  it('種類で絞り、よくあるミスを多い順に返す（原因不明は除く）', () => {
+    const summary = aggregateSessions(sessions, DEFAULT_META, now, 'max-raise');
+    expect(summary.totalQuestions).toBe(5);
+    expect(summary.mistakes).toEqual([
+      { kind: 'forgot_own_investment', count: 2 },
+      { kind: 'missed_trail', count: 1 },
+    ]);
+    expect(
+      aggregateSessions(sessions, DEFAULT_META, now, 'triple').totalQuestions,
+    ).toBe(1);
+  });
+});
+
 describe('applyStreak', () => {
   it('連続正解を更新し、不正解でリセットする', () => {
     const after = applyStreak(
       { schemaVersion: 1, bestStreak: 1, currentStreak: 1 },
-      [{ correct: true }, { correct: true }, { correct: false }, { correct: true }],
+      [
+        { correct: true },
+        { correct: true },
+        { correct: false },
+        { correct: true },
+      ],
     );
     expect(after.currentStreak).toBe(1);
     expect(after.bestStreak).toBe(3);
@@ -187,7 +258,14 @@ describe('session summaries', () => {
 
     const totals = totalsFromSummaries([
       first,
-      { id: 'b', endedAt: '2026-09-09T00:00:00.000Z', mode: 'triple', total: 10, correct: 10, averageMs: 1000 },
+      {
+        id: 'b',
+        endedAt: '2026-09-09T00:00:00.000Z',
+        mode: 'triple',
+        total: 10,
+        correct: 10,
+        averageMs: 1000,
+      },
     ]);
     expect(totals.totalQuestions).toBe(12);
     expect(totals.correctCount).toBe(11);

@@ -1,140 +1,119 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Breakdown,
+  Choice,
+  PageHeader,
+  PokerTable,
+  Stepper,
+} from '../../components/ui';
 import { analyze } from '../../domain/potLimit';
-import type { Scenario, Seat } from '../../domain/types';
-import { PageHeader } from '../../components/ui/PageHeader';
-import { formatChips } from '../../lib/format';
 import { strings } from '../../lib/strings';
+import { CALLER_SEATS, exampleScenario, type ExampleHero } from './example';
 
-const STAKE = { sb: 1, bb: 2, ante: 0, anteType: 'none' as const, unit: 1 };
+const RAISE_MIN = 4;
+const RAISE_MAX = 7;
+const HEROES = [
+  { value: 'BTN' as const, label: 'BTN' },
+  { value: 'SB' as const, label: 'SB' },
+  { value: 'BB' as const, label: 'BB' },
+];
 
-function seat(id: Seat['id'], isHero: boolean): Seat {
-  return {
-    id,
-    label: id,
-    stack: 10000,
-    folded: false,
-    isHero,
-    isButton: id === 'BTN',
-  };
-}
-
-function exampleScenario(raiseTo: number, callers: number): Scenario {
-  const contributions: Scenario['contributions'] = {
-    SB: 1,
-    BB: 2,
-    UTG: raiseTo,
-  };
-  if (callers >= 1) contributions.MP = raiseTo;
-  if (callers >= 2) contributions.CO = raiseTo;
-  return {
-    street: 'preflop',
-    seats: [seat('SB', false), seat('BB', true), seat('UTG', false)],
-    potBefore: 0,
-    contributions,
-    heroSeat: 'BB',
-    lastRaiseSize: raiseTo - 2,
-    actionLog: [
-      { seat: 'SB', type: 'post', amountTo: 1 },
-      { seat: 'BB', type: 'post', amountTo: 2 },
-      { seat: 'UTG', type: 'raise', amountTo: raiseTo },
-    ],
-    stake: STAKE,
-  };
-}
-
-function Stepper({
-  label,
-  value,
-  min,
-  max,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  onChange: (next: number) => void;
-}) {
-  return (
-    <div className="flex items-center justify-between rounded-md border border-stroke px-3 min-h-11">
-      <span className="text-sm text-muted">{label}</span>
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          className="min-h-11 min-w-11"
-          onClick={() => onChange(value <= min ? min : value - 1)}
-        >
-          −
-        </button>
-        <span className="tabular-nums w-10 text-center">{value}</span>
-        <button
-          type="button"
-          className="min-h-11 min-w-11"
-          onClick={() => onChange(value >= max ? max : value + 1)}
-        >
-          ＋
-        </button>
-      </div>
-    </div>
-  );
-}
+const STEPS = [
+  { title: strings.learn.step1Title, body: strings.learn.step1 },
+  { title: strings.learn.step2Title, body: strings.learn.step2 },
+  { title: strings.learn.step3Title, body: strings.learn.step3 },
+];
 
 export function LearnPage() {
-  const [raiseTo, setRaiseTo] = useState(7);
+  const [raiseTo, setRaiseTo] = useState(RAISE_MAX);
   const [callers, setCallers] = useState(1);
-  const result = analyze(exampleScenario(raiseTo, callers));
+  const [hero, setHero] = useState<ExampleHero>('BB');
+  const scenario = exampleScenario(raiseTo, callers, hero);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-white">
+    <div className="flex h-full min-h-0 flex-col">
       <PageHeader title={strings.learn.title} />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain space-y-6 px-4 py-4 pb-10">
-        <section className="space-y-2">
-          <h2 className="text-sm text-muted">{strings.learn.formula}</h2>
-          <pre className="whitespace-pre-wrap border border-stroke p-3 text-sm leading-6">{`toCall      = C - h
-maxRaiseTo  = h + P + 2 * toCall
-maxAddChips = maxRaiseTo - h`}</pre>
-          <p className="text-sm text-muted">{strings.learn.identity}</p>
-          <p className="text-sm tabular-nums">maxRaiseTo = 3 × C + trail</p>
+      <div className="min-h-0 flex-1 space-y-8 overflow-y-auto overscroll-y-contain px-4 py-4 pb-10">
+        <section className="space-y-3">
+          <h2 className="font-bold">{strings.learn.basicTitle}</h2>
+          <ol className="space-y-3">
+            {STEPS.map((step, index) => (
+              <li key={step.title} className="flex gap-3">
+                <span
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-ink text-sm font-bold text-background"
+                  aria-hidden
+                >
+                  {index + 1}
+                </span>
+                <div className="text-sm leading-6">
+                  <p className="font-bold">{step.title}</p>
+                  <p className="text-muted">{step.body}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
         </section>
 
         <section className="space-y-2">
-          <h2 className="text-sm text-muted">{strings.learn.stepsTitle}</h2>
-          <ol className="list-decimal pl-5 space-y-2 text-sm">
-            <li>{strings.learn.step1}</li>
-            <li>{strings.learn.step2}</li>
-            <li>{strings.learn.step3}</li>
-          </ol>
-          <p className="text-sm text-muted">{strings.learn.note}</p>
+          <h2 className="font-bold">{strings.learn.shortcutTitle}</h2>
+          <p className="rounded-md bg-surface p-3 text-center font-bold">
+            {strings.learn.shortcut}
+          </p>
+          <p className="text-sm leading-6 text-muted">
+            {strings.learn.shortcutNote}
+          </p>
         </section>
 
         <section className="space-y-3">
-          <h2 className="text-sm text-muted">{strings.learn.example}</h2>
+          <h2 className="font-bold">{strings.learn.example}</h2>
+          <PokerTable
+            street={scenario.street}
+            seats={scenario.seats}
+            contributions={scenario.contributions}
+            potBefore={0}
+            askingSeat={hero}
+            lastActor={null}
+          />
+          <Breakdown result={analyze(scenario)} />
           <Stepper
-            label={strings.learn.raiseTo}
+            label={strings.learn.raiser}
             value={raiseTo}
-            min={4}
-            max={20}
-            onChange={setRaiseTo}
+            onDecrease={
+              raiseTo > RAISE_MIN ? () => setRaiseTo(raiseTo - 1) : null
+            }
+            onIncrease={
+              raiseTo < RAISE_MAX ? () => setRaiseTo(raiseTo + 1) : null
+            }
           />
           <Stepper
             label={strings.learn.callers}
             value={callers}
-            min={0}
-            max={2}
-            onChange={setCallers}
+            onDecrease={callers > 0 ? () => setCallers(callers - 1) : null}
+            onIncrease={
+              callers < CALLER_SEATS.length
+                ? () => setCallers(callers + 1)
+                : null
+            }
           />
-          <div className="border border-stroke p-4 space-y-2">
-            {result.steps.map((step) => (
-              <p key={step.key} className="text-sm tabular-nums">
-                {strings.quiz.steps[step.key]}: {step.expression}
-                {step.expression.includes('→') ? '' : ` = ${formatChips(step.value)}`}
-              </p>
-            ))}
-            <p className="text-lg font-medium tabular-nums">
-              {strings.learn.result}: {formatChips(result.maxRaiseTo)}
-            </p>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-sm">{strings.learn.hero}</span>
+            <Choice
+              label={strings.learn.hero}
+              columns={3}
+              options={HEROES}
+              value={hero}
+              onChange={setHero}
+            />
           </div>
         </section>
+
+        <Link
+          to="/quiz/max-raise"
+          className="flex min-h-14 items-center justify-center rounded-md bg-ink font-bold text-background"
+        >
+          {strings.learn.practice}
+        </Link>
       </div>
     </div>
   );

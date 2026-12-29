@@ -1,9 +1,24 @@
-import type { Chips } from '../domain/types';
+import type { Chips, Level } from '../domain/types';
 import { strings } from './strings';
 
 /** 表示用の桁区切り。金額の計算には使わない。 */
 export function formatChips(amount: Chips): string {
   return amount.toLocaleString('ja-JP');
+}
+
+/** 例: [1,2,3] → Lv1〜3、[2,4] → Lv2・4、[5] → Lv5 */
+export function formatLevels(levels: readonly Level[]): string {
+  const first = levels[0];
+  const last = levels[levels.length - 1];
+  if (first === undefined || last === undefined) return '';
+  const contiguous = last - first === levels.length - 1;
+  const body =
+    levels.length === 1
+      ? `${first}`
+      : contiguous
+        ? `${first}〜${last}`
+        : levels.join('・');
+  return `${strings.common.level}${body}`;
 }
 
 export function formatMs(ms: number): string {
@@ -12,9 +27,19 @@ export function formatMs(ms: number): string {
   return `${rounded.toFixed(1)}${strings.common.seconds}`;
 }
 
+/** 割合を整数の % にする。満点でないのに 100 と出ないよう切り捨てる。 */
+export function percentOf(ratio: number): number {
+  // 0.29 * 100 が 28.999… になるような誤差を除いてから切り捨てる
+  return Math.floor(ratio * 100 + 1e-9);
+}
+
 export function formatPercent(ratio: number): string {
-  const pct = (ratio * 1000 - ((ratio * 1000) % 1)) / 10;
-  return `${pct.toFixed(0)}%`;
+  return `${percentOf(ratio)}%`;
+}
+
+/** 目盛り用。例: 15000 → 15秒 */
+export function formatSeconds(ms: number): string {
+  return `${Math.round(ms / 1000)}${strings.common.seconds}`;
 }
 
 /** 端末のローカル日付 YYYY-MM-DD。統計の「今日」判定に使う。 */

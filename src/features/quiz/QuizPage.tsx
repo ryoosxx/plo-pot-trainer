@@ -1,555 +1,397 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ActionLog,
-  AnswerDisplay,
+  Breakdown,
+  ChipStacks,
   FeedbackPanel,
   NumericKeypad,
   PokerTable,
   ProgressBar,
+  SumRows,
 } from '../../components/ui';
-import { replayLog, scenarioHash } from '../../domain/generator';
+import { totalOf } from '../../domain/chips';
+import { analyze } from '../../domain/potLimit';
+import { tripleParts } from '../../domain/triple';
+import type { ActionEntry, Scenario, SeatId } from '../../domain/types';
+import { appendDigits } from '../../lib/digits';
+import { tapFeedback } from '../../lib/feedback';
 import { formatChips } from '../../lib/format';
 import { seatDisplayName } from '../../lib/seats';
-
-const REVEAL_MS = 1000;
-const isTest = import.meta.env.MODE === 'test';
-import { resultFeedback, tapFeedback } from '../../lib/feedback';
 import { strings } from '../../lib/strings';
-import type { ActionEntry, MistakeKind, Scenario, SeatId } from '../../domain/types';
-import { useSettingsStore } from '../../store/settings';
-import { useStatsStore } from '../../store/stats';
-import type { AnswerRecord, Settings } from '../../store/schema';
-import { aggregateSessions } from '../stats/aggregate';
+import type { QuizMode } from '../../store/schema';
 import {
-  generateDrill,
-  mistakeOf,
+  isPotQuestion,
   parseQuizMode,
   type ChipQuestion,
-  type MaxRaiseQuestion,
-  type SimQuestion,
+  type DrillQuestion,
+  type PotQuestion,
   type TripleQuestion,
 } from './generate';
-import { ResultPage } from './ResultPage';
+import { useQuizSession, type LastAnswer } from './useQuizSession';
 
-function appendDigit(input: string, digit: string): string {
-  const next = `${input}${digit}`;
-  return next.length > 10 ? input : next.replace(/^0+(?=\d)/, '');
+const MAX_DIGITS = 9;
+
+function actionText(entry: ActionEntry, present: readonly SeatId[]): string {
+  const amount =
+    entry.amountTo === undefined ? '' : ` ${formatChips(entry.amountTo)}`;
+  return `${seatDisplayName(entry.seat, present)} ${strings.quiz.actions[entry.type]}${amount}`;
 }
 
-function parseInput(input: string): number {
-  if (input === '') return 0;
-  return Number(input);
-}
-
-function snapshotSettings(settings: Settings): Settings {
-  return {
-    schemaVersion: settings.schemaVersion,
-    ratePreset: settings.ratePreset,
-    sb: settings.sb,
-    bb: settings.bb,
-    unit: settings.unit,
-    anteType: settings.anteType,
-    ante: settings.ante,
-    straddle: settings.straddle,
-    levels: settings.levels,
-    questionCount: settings.questionCount,
-    answerType: settings.answerType,
-    timeLimitSec: settings.timeLimitSec,
-    chipPreset: settings.chipPreset,
-    chipDenoms: settings.chipDenoms,
-    sound: settings.sound,
-    vibe: settings.vibe,
-  };
-}
-
-function isBlindPost(entry: ActionEntry): boolean {
-  return entry.type === 'post' && (entry.seat === 'SB' || entry.seat === 'BB');
-}
-
-/** SB / BB のポストは最初から置いてある。先頭のアンティ＋ブラインドまでを飛ばす。 */
-function initialRevealedCount(log: readonly ActionEntry[]): number {
-  let lastBlind = -1;
-  for (let i = 0; i < log.length; i++) {
-    const entry = log[i];
-    if (entry === undefined) break;
-    if (entry.type === 'ante') continue;
-    if (isBlindPost(entry)) {
-      lastBlind = i;
-      continue;
-    }
-    break;
-  }
-  return lastBlind + 1;
-}
-
-function actionLine(
-  seat: SeatId,
-  type: keyof typeof strings.quiz.actions,
-  amountTo: number | undefined,
-  present: readonly SeatId[],
-): string {
-  const amt = amountTo !== undefined ? ` ${formatChips(amountTo)}` : '';
-  return `${seatDisplayName(seat, present)} ${strings.quiz.actions[type]}${amt}`;
-}
-
-function scenarioItems(scenario: Scenario, revealedLog: number): string[] {
+/** フォールドは卓の表示で分かるので、直前の 1 件だけ文字でも出す。 */
+function logItems(scenario: Scenario): string[] {
   const present = scenario.seats.map((seat) => seat.id);
-  const items: string[] = [];
-  if (scenario.potBefore > 0) {
-    items.push(`${strings.quiz.prevPot} ${formatChips(scenario.potBefore)}`);
-  }
-  const n = revealedLog < 0 ? 0 : revealedLog;
-  for (const entry of scenario.actionLog.slice(0, n)) {
-    if (isBlindPost(entry)) continue;
-    items.push(actionLine(entry.seat, entry.type, entry.amountTo, present));
-  }
-  return items;
+  const log = scenario.actionLog;
+  return log
+    .filter((entry, index) => {
+      if (entry.type === 'post' || entry.type === 'ante') return false;
+      return entry.type !== 'fold' || index === log.length - 1;
+    })
+    .map((entry) => actionText(entry, present));
 }
 
-function hintOf(kind: MistakeKind | null): string {
-  if (kind === 'forgot_own_investment') return strings.quiz.hintOwn;
-  if (kind === 'forgot_double_call') return strings.quiz.hintDouble;
-  if (kind === 'used_pot_after_call') return strings.quiz.hintAfterCall;
-  if (kind === 'missed_trail') return strings.quiz.hintTrail;
-  if (kind === 'off_by_blind') return strings.quiz.hintBlind;
-  return '';
+/** まだ誰も動いていないコマで、何が始まったかを示す。 */
+function openingText(question: PotQuestion, scenario: Scenario): string[] {
+  if (scenario.street !== 'preflop') return [strings.streets[scenario.street]];
+  return question.kind === 'sim' ? [strings.quiz.newHand] : [];
 }
 
-function KeypadBlock({
-  input,
-  setInput,
-  onSubmit,
-  vibe,
+function PotScene({
+  question,
+  frame,
+  asking,
 }: {
-  input: string;
-  setInput: (value: string) => void;
-  onSubmit: () => void;
-  vibe: boolean;
+  question: PotQuestion;
+  frame: number;
+  asking: boolean;
 }) {
-  const press = () => tapFeedback(vibe);
+  const scenario = question.frames[frame] ?? question.scenario;
+  const items = logItems(scenario);
+  const lastEntry = scenario.actionLog[scenario.actionLog.length - 1];
+  const lastActor =
+    lastEntry && lastEntry.type !== 'post' && lastEntry.type !== 'ante'
+      ? lastEntry.seat
+      : null;
   return (
     <>
-      <AnswerDisplay value={input} />
-      <NumericKeypad
-        onDigit={(d) => {
-          press();
-          setInput(appendDigit(input, d));
-        }}
-        onDoubleZero={() => {
-          press();
-          setInput(appendDigit(input, '00'));
-        }}
-        onBackspace={() => {
-          press();
-          setInput(input.slice(0, -1));
-        }}
-        onSubmit={() => {
-          press();
-          onSubmit();
-        }}
+      <div className="min-h-0 flex-1">
+        <PokerTable
+          street={scenario.street}
+          seats={scenario.seats}
+          contributions={scenario.contributions}
+          potBefore={scenario.potBefore}
+          askingSeat={asking ? scenario.heroSeat : null}
+          lastActor={lastActor}
+        />
+      </div>
+      <ActionLog
+        items={items.length > 0 ? items : openingText(question, scenario)}
       />
     </>
   );
 }
 
-function TableScene({
-  scenario,
-  revealed,
-  revealMode,
-}: {
-  scenario: Scenario;
-  revealed: number;
-  revealMode: boolean;
-}) {
-  const logCount = revealMode ? revealed : scenario.actionLog.length;
-  const items = scenarioItems(scenario, logCount);
-  const visible = revealMode ? replayLog(scenario, revealed) : scenario;
-  const acting = !revealMode || revealed >= scenario.actionLog.length;
-  return (
-    <>
-      <div className="-mx-4 shrink-0">
-        <PokerTable
-          seats={visible.seats}
-          contributions={visible.contributions}
-          heroSeat={scenario.heroSeat}
-          potBefore={visible.potBefore}
-          highlightActing={acting}
-        />
-      </div>
-      <div className="min-h-0 flex-1">
-        <ActionLog items={items} />
-      </div>
-    </>
-  );
-}
-
-function ChipBody({ question }: { question: ChipQuestion }) {
+function ChipScene({ question }: { question: ChipQuestion }) {
   if (question.variant === 'total') {
-    return (
-      <div className="space-y-2">
-        <p>{strings.quiz.askChipTotal}</p>
-        <ul className="text-sm tabular-nums">
-          {question.parts.map((part) => (
-            <li key={part.denom}>
-              {formatChips(part.denom)} × {part.count}
-            </li>
-          ))}
-        </ul>
-      </div>
-    );
+    return <ChipStacks denoms={question.denoms} parts={question.parts} />;
   }
   return (
-    <div className="space-y-2">
-      <p>{strings.quiz.askChipCount}</p>
-      <p className="text-3xl font-medium tabular-nums">{formatChips(question.amount)}</p>
-      <p className="text-sm text-muted">{question.denoms.map(formatChips).join(' / ')}</p>
+    <div className="space-y-3 text-center">
+      <p className="text-5xl font-bold tabular-nums">
+        {formatChips(question.amount)}
+      </p>
+      <p className="text-sm tabular-nums text-muted">
+        {question.denoms.map(formatChips).join(' / ')}
+      </p>
     </div>
   );
 }
 
-function TripleBody({ question }: { question: TripleQuestion }) {
+function TripleScene({ question }: { question: TripleQuestion }) {
   return (
-    <div className="space-y-3 pt-6 text-center">
-      <p className="text-sm text-muted">{strings.quiz.askTriple}</p>
-      <p className="text-6xl font-medium tabular-nums">{question.value}</p>
+    <p className="text-center text-7xl font-bold tabular-nums">
+      {question.value}
+      <span className="text-3xl text-muted"> × 3</span>
+    </p>
+  );
+}
+
+function Scene({
+  question,
+  frame,
+  asking,
+}: {
+  question: DrillQuestion;
+  frame: number;
+  asking: boolean;
+}) {
+  if (isPotQuestion(question)) {
+    return <PotScene question={question} frame={frame} asking={asking} />;
+  }
+  return (
+    <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto">
+      {question.kind === 'chips' ? (
+        <ChipScene question={question} />
+      ) : (
+        <TripleScene question={question} />
+      )}
+    </div>
+  );
+}
+
+/** 答えを入れる行。左に何を聞いているか、右に入力中の数字。 */
+function AnswerRow({
+  question,
+  input,
+}: {
+  question: DrillQuestion;
+  input: string;
+}) {
+  let title: string = strings.quiz.askTriple;
+  let note = '';
+  if (question.kind === 'chips') {
+    title =
+      question.variant === 'total'
+        ? strings.quiz.askChipTotal
+        : strings.quiz.askChipCount;
+  }
+  if (isPotQuestion(question)) {
+    const { scenario } = question;
+    const seat = scenario.seats.find((item) => item.id === scenario.heroSeat);
+    const present = scenario.seats.map((item) => item.id);
+    const remaining =
+      (seat?.stack ?? 0) - (scenario.contributions[scenario.heroSeat] ?? 0);
+    title = `${seatDisplayName(scenario.heroSeat, present)}「${strings.quiz.pot}」`;
+    note = `${strings.quiz.askRaiseTo} ・ ${strings.quiz.remaining} ${formatChips(remaining)}`;
+  }
+  return (
+    <div className="flex h-14 items-center justify-between gap-3 border-b-2 border-ink">
+      <div className="min-w-0" data-testid="quiz-prompt">
+        <p className="font-bold leading-6">{title}</p>
+        {note ? (
+          <p className="text-xs leading-4 tabular-nums text-muted">{note}</p>
+        ) : null}
+      </div>
+      <output
+        data-testid="answer-display"
+        className={`shrink-0 font-bold tabular-nums ${
+          input.length > 6 ? 'text-2xl' : 'text-4xl'
+        } ${input === '' ? 'text-stroke' : ''}`}
+      >
+        {formatChips(Number(input === '' ? '0' : input))}
+      </output>
+    </div>
+  );
+}
+
+function Explanation({ question }: { question: DrillQuestion }) {
+  if (isPotQuestion(question))
+    return <Breakdown result={analyze(question.scenario)} />;
+  if (question.kind === 'triple') {
+    return (
+      <SumRows
+        rows={tripleParts(question.value).map((part) => ({
+          label: `${part.base} × 3`,
+          value: formatChips(part.tripled),
+        }))}
+        totalLabel={`${question.value} × 3`}
+        total={formatChips(question.answer)}
+      />
+    );
+  }
+  const counting = question.variant === 'breakdown';
+  return (
+    <SumRows
+      rows={question.parts.map((part) => ({
+        label: counting
+          ? formatChips(part.denom)
+          : `${formatChips(part.denom)} × ${part.count}`,
+        value: counting
+          ? `${part.count}${strings.quiz.chipUnit}`
+          : formatChips(totalOf([part])),
+      }))}
+      totalLabel={strings.quiz.total}
+      total={
+        counting
+          ? `${question.answer}${strings.quiz.chipUnit}`
+          : formatChips(question.answer)
+      }
+    />
+  );
+}
+
+function hintOf(last: LastAnswer): string | null {
+  if (last.mistake === null || last.mistake === 'unknown') return null;
+  return strings.mistakes[last.mistake];
+}
+
+function QuizSession({ mode }: { mode: QuizMode }) {
+  const navigate = useNavigate();
+  const onFinish = useCallback(
+    (sessionId: string | null) =>
+      void navigate(sessionId === null ? '/' : `/result/${sessionId}`, {
+        replace: true,
+      }),
+    [navigate],
+  );
+  const quiz = useQuizSession(mode, onFinish);
+  const { question, askedAt, last, settings } = quiz;
+  const [input, setInput] = useState('');
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const asking = askedAt !== null && last === null;
+  const next = () => {
+    setInput('');
+    quiz.next();
+  };
+  const press = (change: (value: string) => string) => {
+    if (!asking) return;
+    tapFeedback(settings.vibe);
+    setInput(change);
+  };
+  const submit = () => {
+    if (!asking || input === '') return;
+    tapFeedback(settings.vibe);
+    quiz.answer(Number(input));
+  };
+
+  // PC ではキーボードでも答えられる
+  const onKey = (event: KeyboardEvent) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (/^[0-9]$/.test(event.key))
+      press((value) => appendDigits(value, event.key, MAX_DIGITS));
+    else if (event.key === 'Backspace') press((value) => value.slice(0, -1));
+    else if (event.key === 'Enter') {
+      event.preventDefault();
+      if (last !== null) next();
+      else if (askedAt === null) quiz.skipReveal();
+      else submit();
+    }
+  };
+  useEffect(() => {
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+  // 自動で次へ進んだときも入力を空にする
+  useEffect(() => setInput(''), [quiz.number]);
+
+  if (!question) {
+    return (
+      <div className="flex h-full flex-col justify-center gap-6 px-6 text-center">
+        <p>{strings.quiz.reviewEmpty}</p>
+        <Link
+          to="/"
+          className="flex min-h-14 items-center justify-center rounded-md bg-ink font-bold text-background"
+        >
+          {strings.common.home}
+        </Link>
+      </div>
+    );
+  }
+
+  const elapsedMs = last?.elapsedMs ?? (askedAt === null ? 0 : now - askedAt);
+  const overTarget =
+    settings.timeLimitSec > 0 && elapsedMs > settings.timeLimitSec * 1000;
+  const phase = last !== null ? 'feedback' : asking ? 'ask' : 'reveal';
+
+  return (
+    <div
+      className="flex h-full min-h-0 select-none flex-col overflow-hidden"
+      data-testid="quiz"
+      data-phase={phase}
+    >
+      <header className="flex shrink-0 items-center gap-2 px-2 py-1">
+        <button
+          type="button"
+          data-testid="quiz-back"
+          className="min-h-11 min-w-11 px-2 text-sm text-muted"
+          onClick={quiz.finish}
+        >
+          {strings.quiz.quit}
+        </button>
+        <div className="flex-1 pr-2">
+          <ProgressBar
+            current={quiz.number}
+            total={quiz.total}
+            elapsedMs={elapsedMs}
+            overTarget={overTarget}
+          />
+        </div>
+      </header>
+
+      <div
+        className="flex min-h-0 flex-1 flex-col px-3"
+        onClick={phase === 'reveal' ? quiz.skipReveal : undefined}
+      >
+        <p className="h-5 shrink-0 text-center text-xs leading-5 text-muted">
+          {question.kind === 'sim'
+            ? `${strings.quiz.handStep} ${question.step + 1} / ${question.stepCount}`
+            : question.level !== null
+              ? `${strings.common.level}${question.level} ${strings.levels[question.level]}`
+              : ''}
+        </p>
+        <Scene
+          question={question}
+          frame={quiz.frame}
+          asking={askedAt !== null}
+        />
+        {import.meta.env.MODE === 'test' ? (
+          <span data-testid="quiz-answer" className="hidden">
+            {question.answer}
+          </span>
+        ) : null}
+      </div>
+
+      <div className="flex max-h-[65%] shrink-0 flex-col gap-2 px-3 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        {last !== null ? (
+          <FeedbackPanel
+            correct={last.correct}
+            answer={question.answer}
+            input={last.input}
+            elapsedMs={last.elapsedMs}
+            hint={hintOf(last)}
+            nextLabel={quiz.isLast ? strings.quiz.finish : strings.quiz.next}
+            onNext={next}
+          >
+            <Explanation question={question} />
+          </FeedbackPanel>
+        ) : (
+          <>
+            {asking ? (
+              <AnswerRow question={question} input={input} />
+            ) : (
+              <button
+                type="button"
+                data-testid="skip-reveal"
+                className="h-14 shrink-0 rounded-md bg-surface text-sm font-bold"
+                onClick={quiz.skipReveal}
+              >
+                {strings.quiz.skip}
+              </button>
+            )}
+            <NumericKeypad
+              disabled={!asking}
+              onDigit={(digits) =>
+                press((value) => appendDigits(value, digits, MAX_DIGITS))
+              }
+              onBackspace={() => press((value) => value.slice(0, -1))}
+              onClear={() => press(() => '')}
+              onSubmit={submit}
+            />
+          </>
+        )}
+      </div>
     </div>
   );
 }
 
 export function QuizPage() {
-  const params = useParams();
-  const mode = parseQuizMode(params.mode);
-  const navigate = useNavigate();
-  const settings = useSettingsStore();
-  const addSession = useStatsStore((s) => s.addSession);
-  const sessions = useStatsStore((s) => s.sessions);
-  const meta = useStatsStore((s) => s.meta);
-  const [stats] = useState(() => aggregateSessions(sessions, meta, new Date()).byLevel);
-  const [quizSettings] = useState(() => snapshotSettings(settings));
-
-  const total = quizSettings.questionCount;
-  const [sessionId] = useState(() => `sess-${Date.now()}`);
-  const [startedAt] = useState(() => new Date().toISOString());
-  const [seedBase] = useState(() => Date.now() | 0);
-  const [index, setIndex] = useState(0);
-  const [input, setInput] = useState('');
-  const [revealed, setRevealed] = useState(() => (isTest ? Number.MAX_SAFE_INTEGER : 0));
-  const [revealForIndex, setRevealForIndex] = useState(0);
-  const [lastMistake, setLastMistake] = useState<MistakeKind | null>(null);
-  const [phase, setPhase] = useState<'ask' | 'feedback'>('ask');
-  const [correct, setCorrect] = useState(false);
-  const [records, setRecords] = useState<AnswerRecord[]>([]);
-  const [questionStartedAt, setQuestionStartedAt] = useState(() => Date.now());
-  const [now, setNow] = useState(() => Date.now());
-  const completedRef = useRef(false);
-  const recordsRef = useRef<AnswerRecord[]>([]);
-  const settingsRef = useRef(settings);
-  const recentHashesRef = useRef<string[]>([]);
-  const [completed, setCompleted] = useState(false);
-  const [showResult, setShowResult] = useState(false);
-
-  recordsRef.current = records;
-  settingsRef.current = settings;
-
-  const question = useMemo(() => {
-    if (!mode) return null;
-    return generateDrill(mode, quizSettings, seedBase + index + 1, stats, recentHashesRef.current);
-  }, [mode, quizSettings, seedBase, index, stats]);
-
-  const postedStart =
-    isTest || !question || !('scenario' in question)
-      ? isTest
-        ? Number.MAX_SAFE_INTEGER
-        : 0
-      : initialRevealedCount(question.scenario.actionLog);
-  if (index !== revealForIndex) {
-    setRevealForIndex(index);
-    setRevealed(postedStart);
-  } else if (revealed < postedStart) {
-    setRevealed(postedStart);
-  }
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-
-  useEffect(() => {
-    if (!question || !('scenario' in question)) return;
-    const hash = scenarioHash(question.scenario);
-    const next = recentHashesRef.current.filter((item) => item !== hash);
-    next.push(hash);
-    recentHashesRef.current = next.slice(-30);
-  }, [question]);
-
-  useEffect(() => {
-    setInput('');
-    setRevealed(postedStart);
-    setPhase('ask');
-    setQuestionStartedAt(Date.now());
-  }, [index]);
-
-  useEffect(() => {
-    if (isTest) return;
-    if (phase !== 'ask') return;
-    if (!question) return;
-    if (question.kind !== 'sim' && question.kind !== 'max-raise') {
-      return;
-    }
-    const total = question.scenario.actionLog.length;
-    if (revealed >= total) return;
-    const id = window.setTimeout(() => setRevealed((n) => n + 1), REVEAL_MS);
-    return () => window.clearTimeout(id);
-  }, [question, phase, revealed]);
-
-  useEffect(() => {
-    return () => {
-      if (completedRef.current || !mode) return;
-      if (recordsRef.current.length === 0) return;
-      completedRef.current = true;
-      addSession({
-        id: sessionId,
-        mode,
-        startedAt,
-        endedAt: new Date().toISOString(),
-        completed: false,
-        records: recordsRef.current,
-        settingsSnapshot: snapshotSettings(settingsRef.current),
-      });
-    };
-  }, [addSession, mode, sessionId, startedAt]);
-
-  if (showResult) {
-    return <ResultPage sessionId={sessionId} />;
-  }
-
-  if (!mode || !question) {
-    return <p className="p-4">{strings.quiz.unknownMode}</p>;
-  }
-
-  const revealLogLength =
-    question.kind === 'sim' || question.kind === 'max-raise'
-      ? question.scenario.actionLog.length
-      : 0;
-  const needsReveal = question.kind === 'sim' || question.kind === 'max-raise';
-  const revealReady = !needsReveal || revealed >= revealLogLength;
-
-  const raiseQ: MaxRaiseQuestion | SimQuestion | null =
-    question.kind === 'max-raise' || question.kind === 'sim' ? question : null;
-
-  const finishSession = (nextRecords: AnswerRecord[], done: boolean) => {
-    completedRef.current = true;
-    setCompleted(true);
-    addSession({
-      id: sessionId,
-      mode,
-      startedAt,
-      endedAt: new Date().toISOString(),
-      completed: done,
-      records: nextRecords,
-      settingsSnapshot: snapshotSettings(quizSettings),
-    });
-    if (done) {
-      setShowResult(true);
-      if (import.meta.env.MODE !== 'test') {
-        navigate(`/result/${sessionId}`);
-      }
-    } else {
-      navigate('/');
-    }
-  };
-
-  const elapsedMs = Date.now() - questionStartedAt;
-  const timedOut =
-    settings.timeLimitSec > 0 && elapsedMs >= settings.timeLimitSec * 1000;
-
-  const pushRecord = (
-    isCorrect: boolean,
-    answer: number,
-    inputValue: number,
-    mistake: MistakeKind | null,
-  ) => {
-    const record: AnswerRecord = {
-      questionId: question.id,
-      seed: question.seed,
-      level: question.kind === 'chips' || question.kind === 'triple' ? 1 : question.level,
-      mode,
-      answer,
-      input: inputValue,
-      correct: isCorrect,
-      elapsedMs,
-      timedOut,
-      mistake,
-      at: new Date().toISOString(),
-    };
-    return [...records, record];
-  };
-
-  const goFeedback = (
-    isCorrect: boolean,
-    answer: number,
-    inputValue: number,
-    mistake: MistakeKind | null,
-  ) => {
-    resultFeedback(isCorrect, settings.sound, settings.vibe);
-    setLastMistake(mistake);
-    setCorrect(isCorrect);
-    setPhase('feedback');
-    setRecords(pushRecord(isCorrect, answer, inputValue, mistake));
-  };
-
-  const submitNumeric = () => {
-    if (question.kind === 'chips' || question.kind === 'triple') {
-      const value = parseInput(input);
-      goFeedback(value === question.answer, question.answer, value, null);
-      return;
-    }
-    if (raiseQ) {
-      const value = parseInput(input);
-      const ok = value === raiseQ.answer;
-      const mistake = ok ? null : mistakeOf(raiseQ.scenario, value);
-      goFeedback(ok, raiseQ.answer, value, mistake);
-    }
-  };
-
-  const onNext = () => {
-    const nextIndex = index + 1;
-    if (total > 0 && nextIndex >= total) {
-      finishSession(records, true);
-      return;
-    }
-    setIndex(nextIndex);
-  };
-
-  const onBack = () => {
-    if (!completed && records.length > 0) {
-      finishSession(records, false);
-      return;
-    }
-    navigate('/');
-  };
-
-  const expectedTestAnswer = (): string => {
-    if (question.kind === 'chips' || question.kind === 'triple') {
-      return String(question.answer);
-    }
-    if (raiseQ) {
-      return String(raiseQ.answer);
-    }
-    return '';
-  };
-
-  const feedbackBody = (): string => {
-    if (question.kind === 'triple') {
-      const compared = !correct
-        ? `${strings.quiz.yourAnswer}: ${parseInput(input)} / ${strings.quiz.correctAnswer}: ${question.answer}`
-        : '';
-      return [compared, `${question.value} × 3 = ${question.answer}`]
-        .filter(Boolean)
-        .join('\n');
-    }
-    if (question.kind === 'chips') {
-      if (question.variant === 'breakdown') {
-        return question.parts
-          .map((p) => `${formatChips(p.denom)}×${p.count}`)
-          .join(', ');
-      }
-      return `${strings.quiz.total} ${formatChips(question.answer)}`;
-    }
-    if (raiseQ) {
-      const steps = raiseQ.steps
-        .map((step, i) => {
-          const label = strings.quiz.steps[step.key];
-          const expr = step.expression.includes('→')
-            ? `${label} ${step.expression}`
-            : `${label} ${step.expression} = ${formatChips(step.value)}`;
-          return `(${i + 1}) ${expr}`;
-        })
-        .join('\n');
-      const compared = !correct
-        ? `${strings.quiz.yourAnswer}: ${formatChips(parseInput(input))} / ${strings.quiz.correctAnswer}: ${formatChips(raiseQ.answer)}`
-        : '';
-      const hint = hintOf(lastMistake);
-      return [compared, steps, hint].filter(Boolean).join('\n');
-    }
-    return '';
-  };
-
-  const actingSeat = raiseQ?.scenario.heroSeat;
-  const actingName = actingSeat
-    ? seatDisplayName(
-        actingSeat,
-        raiseQ?.scenario.seats.map((seat) => seat.id) ?? [],
-      )
-    : '';
-  const askPrompt =
-    raiseQ && actingSeat ? `${strings.quiz.askPotNow} ${actingName}` : null;
-
-  return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-white">
-      <header className="flex shrink-0 items-center gap-2 px-4 py-2 border-b border-stroke">
-        <button
-          type="button"
-          data-testid="quiz-back"
-          className="min-h-11 min-w-11 text-muted"
-          onClick={onBack}
-        >
-          {strings.common.back}
-        </button>
-        <div className="flex-1">
-          <ProgressBar
-            current={index + 1}
-            total={total}
-            elapsedMs={now - questionStartedAt}
-          />
-        </div>
-      </header>
-
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 pt-1">
-        {question.kind === 'sim' || question.kind === 'max-raise' ? (
-          <TableScene
-            scenario={question.scenario}
-            revealed={revealed}
-            revealMode
-          />
-        ) : null}
-        {question.kind === 'chips' ? <ChipBody question={question} /> : null}
-        {question.kind === 'triple' ? <TripleBody question={question} /> : null}
-        {question.kind !== 'sim' && question.kind !== 'max-raise' ? (
-          <div className="min-h-0 flex-1" />
-        ) : null}
-        {import.meta.env.MODE === 'test' ? (
-          <span data-testid="quiz-answer" className="hidden">
-            {expectedTestAnswer()}
-          </span>
-        ) : null}
-        <span data-testid="quiz-phase" className="hidden">
-          {phase === 'feedback'
-            ? 'feedback'
-            : needsReveal && !revealReady
-              ? 'reveal'
-              : 'amount'}
-        </span>
-      </div>
-
-      <div className="shrink-0 space-y-2 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))]">
-        {phase === 'ask' && revealReady && askPrompt ? (
-          <p className="font-medium text-center">{askPrompt}</p>
-        ) : null}
-        {phase === 'ask' && revealReady ? (
-          <KeypadBlock
-            input={input}
-            setInput={setInput}
-            onSubmit={submitNumeric}
-            vibe={settings.vibe}
-          />
-        ) : null}
-
-        {phase === 'feedback' ? (
-          <FeedbackPanel correct={correct} body={feedbackBody()} onNext={onNext} />
-        ) : null}
-      </div>
-    </div>
-  );
+  const mode = parseQuizMode(useParams().mode);
+  if (!mode) return <p className="p-4">{strings.quiz.unknownMode}</p>;
+  return <QuizSession key={mode} mode={mode} />;
 }

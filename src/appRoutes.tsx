@@ -1,5 +1,5 @@
 import { Navigate } from 'react-router-dom';
-import { AppShell } from './layout';
+import { AppShell, ErrorScreen } from './layout';
 import { HomePage } from './features/home/HomePage';
 import { SettingsPage } from './features/settings/SettingsPage';
 import { StatsPage } from './features/stats/StatsPage';
@@ -9,6 +9,7 @@ import { QuizPage, ResultPage } from './features/quiz';
 export const appRoutes = [
   {
     element: <AppShell />,
+    errorElement: <ErrorScreen />,
     children: [
       { path: '/', element: <HomePage /> },
       { path: '/settings', element: <SettingsPage /> },

@@ -1,35 +1,40 @@
 import { analyze } from '../potLimit';
-import { maxContribution, nextLastRaiseSize } from '../lastRaise';
-import type {
-  ActionEntry,
-  Chips,
-  Level,
-  Scenario,
-  Seat,
-  SeatId,
-  Stake,
-  Street,
-} from '../types';
+import type { Chips, Level, Scenario, SeatId, Stake } from '../types';
 import { createRng, type Rng } from './rng';
 import { validateScenario } from './validate';
 import { preflopActionOrder } from './order';
 import { scenarioHash } from './hash';
+import {
+  STACK_BB_MULTIPLE,
+  applyAntes,
+  collectStreet,
+  divInt,
+  doBet,
+  doCall,
+  doRaise,
+  emptyState,
+  foldSeat,
+  isFolded,
+  liveIds,
+  post,
+  seatedIds,
+  startPreflop,
+  toScenario,
+  type GeneratorSettings,
+  type TableState,
+} from './table';
 
 export type { Rng } from './rng';
 export { createRng } from './rng';
 export { validateScenario } from './validate';
-export { replayLog } from './replay';
+export { replayLog, revealFrames } from './replay';
 export { pickWeightedLevel, weightOf } from './weight';
 export type { LevelPerformance } from './weight';
 export { scenarioHash } from './hash';
-export { findSimCuts, nextToAct } from './simCut';
-export type { SimCut } from './simCut';
-
-export interface GeneratorSettings {
-  stake: Stake;
-  tableSize: 6 | 9;
-  straddle: 'none' | 'single' | 'double';
-}
+export { nextToAct } from './order';
+export { generateHand } from './hand';
+export type { Hand, HandCheckpoint } from './hand';
+export type { GeneratorSettings } from './table';
 
 export interface Question {
   id: string;
@@ -46,7 +51,6 @@ export const DEFAULT_GENERATOR_SETTINGS: GeneratorSettings = {
   straddle: 'double',
 };
 
-const STACK_BB_MULTIPLE = 1000;
 const MAX_ATTEMPTS = 400;
 
 const RATE_100_200: Stake = {
@@ -71,92 +75,6 @@ const RATE_500_1000: Stake = {
   unit: 500,
 };
 
-interface TableState {
-  street: Street;
-  seats: Seat[];
-  potBefore: Chips;
-  contributions: Partial<Record<SeatId, Chips>>;
-  actionLog: ActionEntry[];
-  stake: Stake;
-  heroSeat: SeatId;
-  lastRaiseSize: Chips;
-}
-
-function sixMax(level: Level): SeatId[] {
-  if (level === 3) return ['SB', 'BB', 'STR', 'HJ', 'CO', 'BTN'];
-  return ['SB', 'BB', 'UTG', 'HJ', 'CO', 'BTN'];
-}
-
-function nineMax(level: Level): SeatId[] {
-  if (level === 3) {
-    return ['SB', 'BB', 'STR', 'UTG1', 'MP', 'LJ', 'HJ', 'CO', 'BTN'];
-  }
-  return ['SB', 'BB', 'UTG', 'UTG1', 'MP', 'LJ', 'HJ', 'CO', 'BTN'];
-}
-
-function seatedIds(tableSize: 6 | 9, level: Level): SeatId[] {
-  return tableSize === 9 ? nineMax(level) : sixMax(level);
-}
-
-function createSeats(ids: readonly SeatId[], hero: SeatId, stack: Chips): Seat[] {
-  return ids.map((id) => ({
-    id,
-    label: id,
-    stack,
-    folded: false,
-    isHero: id === hero,
-    isButton: id === 'BTN',
-  }));
-}
-
-function toScenario(state: TableState, heroSeat: SeatId): Scenario {
-  return {
-    street: state.street,
-    seats: state.seats.map((seat) => ({
-      ...seat,
-      isHero: seat.id === heroSeat,
-    })),
-    potBefore: state.potBefore,
-    contributions: { ...state.contributions },
-    heroSeat,
-    lastRaiseSize: state.lastRaiseSize,
-    actionLog: state.actionLog.map((entry) => ({ ...entry })),
-    stake: state.stake,
-  };
-}
-
-function post(
-  state: TableState,
-  seat: SeatId,
-  amount: Chips,
-  type: 'post' | 'straddle',
-): void {
-  const cBefore = maxContribution(state.contributions);
-  state.contributions[seat] = amount;
-  state.lastRaiseSize = nextLastRaiseSize(
-    state.lastRaiseSize,
-    type,
-    amount,
-    cBefore,
-    state.stake.bb,
-  );
-  state.actionLog.push({ seat, type, amountTo: amount });
-}
-
-function applyAntes(state: TableState, ids: readonly SeatId[]): void {
-  const { anteType, ante } = state.stake;
-  if (anteType === 'none' || ante <= 0) return;
-  if (anteType === 'bb') {
-    state.potBefore += ante;
-    state.actionLog.push({ seat: 'BB', type: 'ante', amountTo: ante });
-    return;
-  }
-  state.potBefore += ante * ids.length;
-  for (const id of ids) {
-    state.actionLog.push({ seat: id, type: 'ante', amountTo: ante });
-  }
-}
-
 function actorsBeforeHero(
   ids: readonly SeatId[],
   actionStart: number,
@@ -172,47 +90,6 @@ function actorsBeforeHero(
     actors.push(id);
   }
   return actors;
-}
-
-function alignToUnit(amount: Chips, unit: Chips, min: Chips, max: Chips): Chips {
-  let aligned = amount - (amount % unit);
-  if (aligned < min) aligned = min;
-  if (aligned > max) aligned = max;
-  return aligned;
-}
-
-/** 合法区間 [min, max] から、ポット / ミニ / キリの良い額を選ぶ。 */
-function pickLegalRaiseTo(
-  rng: Rng,
-  min: Chips,
-  max: Chips,
-  unit: Chips,
-  bb: Chips,
-): Chips {
-  if (max <= min) return min;
-  const kind = rng.int(1, 10);
-  if (kind <= 4) return max;
-  if (kind <= 7) return min;
-
-  const mid = alignToUnit(min + (max - min - ((max - min) % 2)) / 2, unit, min, max);
-  const candidates: Chips[] = [min, max];
-  if (mid > min && mid < max) candidates.push(mid);
-
-  let step = bb;
-  for (let i = 0; i < 8; i++) {
-    const value = min + step;
-    if (value >= max) break;
-    if (value > min) candidates.push(alignToUnit(value, unit, min, max));
-    step += bb;
-  }
-
-  const unique: Chips[] = [];
-  for (const value of candidates) {
-    if (value >= min && value <= max && value % unit === 0 && !unique.includes(value)) {
-      unique.push(value);
-    }
-  }
-  return rng.pick(unique);
 }
 
 function chooseVoluntary(
@@ -231,16 +108,6 @@ function chooseVoluntary(
   return 'raise';
 }
 
-function foldSeat(state: TableState, seatId: SeatId): void {
-  for (const seat of state.seats) {
-    if (seat.id === seatId) {
-      seat.folded = true;
-      break;
-    }
-  }
-  state.actionLog.push({ seat: seatId, type: 'fold' });
-}
-
 function seatsAfter(order: readonly SeatId[], actor: SeatId): SeatId[] {
   const start = order.indexOf(actor);
   if (start < 0) return [];
@@ -250,101 +117,6 @@ function seatsAfter(order: readonly SeatId[], actor: SeatId): SeatId[] {
     if (id !== undefined) rest.push(id);
   }
   return rest;
-}
-
-function isFolded(state: TableState, id: SeatId): boolean {
-  for (const seat of state.seats) {
-    if (seat.id === id) return seat.folded;
-  }
-  return true;
-}
-
-function liveIds(state: TableState): SeatId[] {
-  return state.seats.filter((seat) => !seat.folded).map((seat) => seat.id);
-}
-
-function doCall(state: TableState, actor: SeatId): void {
-  const limit = analyze(toScenario(state, actor));
-  state.contributions[actor] = limit.currentBet;
-  state.actionLog.push({
-    seat: actor,
-    type: 'call',
-    amountTo: limit.currentBet,
-  });
-}
-
-function divInt(a: number, b: number): number {
-  if (b === 0) return 0;
-  return (a - (a % b)) / b;
-}
-
-function doRaise(state: TableState, actor: SeatId, rng: Rng): boolean {
-  const unit = state.stake.unit > 0 ? state.stake.unit : 1;
-  const limit = analyze(toScenario(state, actor));
-  if (limit.maxRaiseTo < limit.minRaiseTo) return false;
-  const raiseTo = pickLegalRaiseTo(
-    rng,
-    limit.minRaiseTo,
-    limit.maxRaiseTo,
-    unit,
-    state.stake.bb,
-  );
-  const cBefore = maxContribution(state.contributions);
-  state.contributions[actor] = raiseTo;
-  state.lastRaiseSize = nextLastRaiseSize(
-    state.lastRaiseSize,
-    'raise',
-    raiseTo,
-    cBefore,
-    state.stake.bb,
-  );
-  state.actionLog.push({ seat: actor, type: 'raise', amountTo: raiseTo });
-  return true;
-}
-
-function doBet(state: TableState, actor: SeatId, rng: Rng): boolean {
-  const unit = state.stake.unit > 0 ? state.stake.unit : 1;
-  const limit = analyze(toScenario(state, actor));
-  const minBet =
-    state.stake.bb <= limit.maxRaiseTo ? state.stake.bb : limit.minRaiseTo;
-  if (limit.maxRaiseTo < minBet) return false;
-  const betTo = pickLegalRaiseTo(
-    rng,
-    minBet,
-    limit.maxRaiseTo,
-    unit,
-    state.stake.bb,
-  );
-  const cBefore = maxContribution(state.contributions);
-  state.contributions[actor] = betTo;
-  state.lastRaiseSize = nextLastRaiseSize(
-    state.lastRaiseSize,
-    'bet',
-    betTo,
-    cBefore,
-    state.stake.bb,
-  );
-  state.actionLog.push({ seat: actor, type: 'bet', amountTo: betTo });
-  return true;
-}
-
-function emptyState(
-  ids: readonly SeatId[],
-  hero: SeatId,
-  stack: Chips,
-  stake: Stake,
-  street: Street,
-): TableState {
-  return {
-    street,
-    seats: createSeats(ids, hero, stack),
-    potBefore: 0,
-    contributions: {},
-    actionLog: [],
-    stake,
-    heroSeat: hero,
-    lastRaiseSize: 0,
-  };
 }
 
 function applyAllInClamp(scenario: Scenario, rng: Rng): Scenario {
@@ -438,40 +210,12 @@ function simulateFace3bet(
   return toScenario(state, hero);
 }
 
-function simulateLv4(
-  settings: GeneratorSettings,
-  rng: Rng,
-): Scenario | null {
+function simulateLv4(settings: GeneratorSettings, rng: Rng): Scenario | null {
   const ids = seatedIds(settings.tableSize, 1);
   const order = preflopActionOrder(ids, 0);
   return rng.int(1, 2) === 1
     ? simulateHero4bet(ids, order, settings, rng)
     : simulateFace3bet(ids, order, settings, rng);
-}
-
-function collectStreet(state: TableState, next: Street, hero: SeatId): void {
-  let pot = state.potBefore;
-  for (const seat of state.seats) {
-    const amount = state.contributions[seat.id] ?? 0;
-    pot += amount;
-    seat.stack = seat.stack - amount;
-  }
-  state.potBefore = pot;
-  state.contributions = {};
-  state.actionLog = [];
-  state.lastRaiseSize = 0;
-  state.street = next;
-  state.heroSeat = hero;
-}
-
-function startPreflop(ids: readonly SeatId[], settings: GeneratorSettings): TableState {
-  const dummy = ids[0] ?? 'UTG';
-  const stack = STACK_BB_MULTIPLE * settings.stake.bb;
-  const state = emptyState(ids, dummy, stack, settings.stake, 'preflop');
-  applyAntes(state, ids);
-  post(state, 'SB', settings.stake.sb, 'post');
-  post(state, 'BB', settings.stake.bb, 'post');
-  return state;
 }
 
 function playLimpedPreflop(
@@ -610,10 +354,7 @@ function playFlopBetCall(
   return true;
 }
 
-function simulateLv5(
-  settings: GeneratorSettings,
-  rng: Rng,
-): Scenario | null {
+function simulateLv5(settings: GeneratorSettings, rng: Rng): Scenario | null {
   const ids = seatedIds(settings.tableSize, 1);
   const flavor = rng.int(1, 6);
   let pre: TableState | null;
@@ -644,7 +385,8 @@ function simulateLv6PreflopAnte(
 ): Scenario | null {
   const ids = seatedIds(settings.tableSize, 1);
   const hero = rng.pick(ids.filter((id) => id !== 'SB' && id !== 'BB'));
-  const useSettingsAnte = settings.stake.anteType !== 'none' && settings.stake.ante > 0;
+  const useSettingsAnte =
+    settings.stake.anteType !== 'none' && settings.stake.ante > 0;
   const anteAll = rng.int(1, 2) === 1;
   const stake: Stake = useSettingsAnte
     ? settings.stake
@@ -667,10 +409,7 @@ function simulateLv6PreflopAnte(
   return toScenario(state, hero);
 }
 
-function simulateLv6(
-  settings: GeneratorSettings,
-  rng: Rng,
-): Scenario | null {
+function simulateLv6(settings: GeneratorSettings, rng: Rng): Scenario | null {
   const flavor = rng.int(1, 3);
   if (flavor === 1) {
     return simulateLv6PreflopAnte(settings, rng);
@@ -707,22 +446,17 @@ function fitsLevel(scenario: Scenario, level: Level): boolean {
     return scenario.actionLog.some((entry) => entry.type === 'straddle');
   }
   if (level === 4) {
-    const raises = scenario.actionLog.filter((entry) => entry.type === 'raise')
-      .length;
+    const raises = scenario.actionLog.filter(
+      (entry) => entry.type === 'raise',
+    ).length;
     return (
-      scenario.street === 'preflop' &&
-      raises >= 2 &&
-      result.heroInvested > 0
+      scenario.street === 'preflop' && raises >= 2 && result.heroInvested > 0
     );
   }
   if (level === 5) {
     return scenario.street !== 'preflop';
   }
-  return (
-    result.isAllIn ||
-    scenario.potBefore > 0 ||
-    scenario.stake.bb >= 100
-  );
+  return result.isAllIn || scenario.potBefore > 0 || scenario.stake.bb >= 100;
 }
 
 function simulate(
@@ -788,7 +522,13 @@ function simulate(
     const limit = analyze(viewed);
     const canRaise =
       level !== 1 && raiseCount === 0 && limit.maxRaiseTo >= limit.minRaiseTo;
-    const action = chooseVoluntary(rng, level, raiseCount, canRaise, foldChance);
+    const action = chooseVoluntary(
+      rng,
+      level,
+      raiseCount,
+      canRaise,
+      foldChance,
+    );
 
     if (action === 'fold') {
       foldSeat(state, actor);
@@ -846,5 +586,7 @@ export function generateQuestion(
     return question;
   }
 
-  throw new Error(`failed to generate a valid question for level ${level} seed ${seed}`);
+  throw new Error(
+    `failed to generate a valid question for level ${level} seed ${seed}`,
+  );
 }

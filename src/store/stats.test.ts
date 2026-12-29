@@ -1,4 +1,9 @@
-import { DEFAULT_META, DEFAULT_SETTINGS, SESSIONS_KEY, SETTINGS_KEY } from './schema';
+import {
+  DEFAULT_META,
+  DEFAULT_SETTINGS,
+  SESSIONS_KEY,
+  SETTINGS_KEY,
+} from './schema';
 import { useSettingsStore } from './settings';
 import { useStatsStore } from './stats';
 import { usePersistNoticeStore } from './notice';
@@ -35,7 +40,11 @@ describe('stats store persist', () => {
   });
 
   it('直近 100 件まで保存し、完了セッションだけストリークを更新する', () => {
-    const base = (id: string, completed: boolean, correct: boolean): SessionResult => ({
+    const base = (
+      id: string,
+      completed: boolean,
+      correct: boolean,
+    ): SessionResult => ({
       id,
       mode: 'max-raise',
       startedAt: '2026-09-08T00:00:00.000Z',

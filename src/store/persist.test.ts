@@ -34,7 +34,12 @@ describe('persist decode', () => {
   });
 
   it('正常な Settings はそのまま返す', () => {
-    const raw = JSON.stringify({ ...DEFAULT_SETTINGS, bb: 5, sb: 2, ratePreset: '2/5' });
+    const raw = JSON.stringify({
+      ...DEFAULT_SETTINGS,
+      bb: 5,
+      sb: 2,
+      ratePreset: '2/5',
+    });
     const result = decodeSettings(raw);
     expect(result.notice).toBeNull();
     expect(result.value.bb).toBe(5);
@@ -173,7 +178,9 @@ describe('persist notice', () => {
     const store = usePersistNoticeStore.getState();
     store.notify('corrupt', new Error('first'));
     store.notify('schema', new Error('second'));
-    expect(usePersistNoticeStore.getState().message).toBe(noticeMessage('corrupt'));
+    expect(usePersistNoticeStore.getState().message).toBe(
+      noticeMessage('corrupt'),
+    );
     expect(spy).toHaveBeenCalled();
     store.dismiss();
     expect(usePersistNoticeStore.getState().message).toBeNull();

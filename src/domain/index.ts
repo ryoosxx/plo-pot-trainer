@@ -3,7 +3,6 @@ export type {
   ActionType,
   AnteType,
   Chips,
-  ExplanationStep,
   Level,
   MistakeKind,
   PotLimitResult,
@@ -26,8 +25,13 @@ export {
 
 export { breakdown, totalOf } from './chips';
 
-export { TRIPLE_MAX, TRIPLE_MIN, generateTripleValue, timesThree } from './triple';
-
+export {
+  TRIPLE_MAX,
+  TRIPLE_MIN,
+  generateTripleValue,
+  timesThree,
+  tripleParts,
+} from './triple';
 
 export { buildPots } from './sidePot';
 export type { Pot, PotEntry, Refund, SidePotResult } from './sidePot';
@@ -40,7 +44,14 @@ export {
   validateScenario,
   weightOf,
   scenarioHash,
-  findSimCuts,
   nextToAct,
+  revealFrames,
+  generateHand,
 } from './generator';
-export type { GeneratorSettings, Question, LevelPerformance } from './generator';
+export type {
+  GeneratorSettings,
+  Hand,
+  HandCheckpoint,
+  LevelPerformance,
+  Question,
+} from './generator';

@@ -43,8 +43,7 @@ function scenario(opts: {
     potBefore: opts.potBefore ?? 0,
     contributions: opts.contributions,
     heroSeat,
-    lastRaiseSize:
-      opts.lastRaiseSize ?? (street === 'preflop' ? stake.bb : 0),
+    lastRaiseSize: opts.lastRaiseSize ?? (street === 'preflop' ? stake.bb : 0),
     actionLog: [],
     stake,
   };
@@ -349,13 +348,8 @@ describe('potLimit PF-01〜PF-13', () => {
     expect(result.maxAddChips).toBe(row.maxAddChips);
     expect(result.isAllIn).toBe(false);
 
-    expect(result.steps).toHaveLength(3);
-    const step0 = result.steps[0];
-    const step1 = result.steps[1];
-    const step2 = result.steps[2];
-    expect(step0?.value).toBe(row.P);
-    expect(step1?.value).toBe(row.maxAddChips);
-    expect(step2?.value).toBe(row.maxRaiseTo);
+    expect(result.uncappedAddChips).toBe(row.P + result.doubleCall);
+    expect(result.tripleBet + result.trail).toBe(result.uncappedRaiseTo);
   });
 });
 
@@ -377,13 +371,8 @@ describe('potLimit FL-01〜FL-06', () => {
     expect(result.maxAddChips).toBe(row.maxAddChips);
     expect(result.isAllIn).toBe(row.isAllIn);
 
-    expect(result.steps).toHaveLength(3);
-    const step0 = result.steps[0];
-    const step1 = result.steps[1];
-    const step2 = result.steps[2];
-    expect(step0?.value).toBe(row.P);
-    expect(step1?.value).toBe(row.maxAddChips);
-    expect(step2?.value).toBe(row.maxRaiseTo);
+    expect(result.uncappedAddChips).toBe(row.P + result.doubleCall);
+    expect(result.tripleBet + result.trail).toBe(result.uncappedRaiseTo);
   });
 });
 
@@ -503,44 +492,49 @@ describe('diagnose', () => {
   });
 });
 
-describe('P1-1 isAllIn の steps は式と値が矛盾しない', () => {
-  it('FL-06: 式の評価は未クランプ、value はスタック上限', () => {
+describe('P1-1 スタック上限', () => {
+  const allIn = scenario({
+    street: 'flop',
+    potBefore: 50,
+    contributions: { UTG: 30 },
+    heroSeat: 'BTN',
+    heroStack: 100,
+  });
+
+  it('FL-06: 上限適用前の額と適用後の額を両方返す', () => {
+    const result = analyze(allIn);
+    expect(result.isAllIn).toBe(true);
+    expect(result.uncappedAddChips).toBe(140);
+    expect(result.uncappedRaiseTo).toBe(140);
+    expect(result.maxAddChips).toBe(100);
+    expect(result.maxRaiseTo).toBe(100);
+  });
+
+  it('スタック上限を見落とした答えを診断する', () => {
+    expect(diagnose(allIn, 140)).toBe('ignored_stack');
+    expect(diagnose(allIn, 100)).toBeNull();
+  });
+
+  it('上限に当たらなければ適用前後が一致する', () => {
+    const result = analyze(
+      scenario({
+        contributions: { SB: 1, BB: 2, UTG: 7, MP: 7 },
+        heroSeat: 'BB',
+      }),
+    );
+    expect(result.isAllIn).toBe(false);
+    expect(result.uncappedRaiseTo).toBe(result.maxRaiseTo);
+    expect(result.uncappedAddChips).toBe(result.maxAddChips);
+  });
+
+  it('まだベットが無い局面で 0 を「トレイル漏れ」と診断しない', () => {
     const s = scenario({
       street: 'flop',
       potBefore: 50,
-      contributions: { UTG: 30 },
+      contributions: {},
       heroSeat: 'BTN',
-      heroStack: 100,
     });
-    const result = analyze(s);
-    expect(result.isAllIn).toBe(true);
-    const unclampedAdd = result.totalPot + 2 * result.toCall;
-    expect(unclampedAdd).toBe(140);
-    expect(result.maxAddChips).toBe(100);
-    const step1 = result.steps[1];
-    expect(step1?.value).toBe(100);
-    expect(step1?.expression).toContain(String(unclampedAdd));
-    expect(step1?.expression).toContain(String(result.maxAddChips));
-    const formula = step1?.expression.match(/^(\d+) \+ 2×(\d+)/);
-    expect(formula).not.toBeNull();
-    if (formula) {
-      expect(Number(formula[1]) + 2 * Number(formula[2])).toBe(unclampedAdd);
-    }
-  });
-
-  it('非クランプでは式の評価が value と一致', () => {
-    const s = scenario({
-      contributions: { SB: 1, BB: 2, UTG: 7, MP: 7 },
-      heroSeat: 'BB',
-    });
-    const result = analyze(s);
-    expect(result.isAllIn).toBe(false);
-    const step1 = result.steps[1];
-    const formula = step1?.expression.match(/^(\d+) \+ 2×(\d+)$/);
-    expect(formula).not.toBeNull();
-    if (formula && step1) {
-      expect(Number(formula[1]) + 2 * Number(formula[2])).toBe(step1.value);
-    }
+    expect(diagnose(s, 0)).toBe('unknown');
   });
 });
 

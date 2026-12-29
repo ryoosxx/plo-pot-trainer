@@ -16,22 +16,37 @@ html {
 body {
   @apply min-h-dvh antialiased;
   font-family:
-    'Hiragino Sans',
-    'Hiragino Kaku Gothic ProN',
-    'Noto Sans JP',
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
+    'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', ui-sans-serif,
+    system-ui, sans-serif;
   letter-spacing: 0.01em;
 }
 
-* {
-  scrollbar-width: none;
-  -ms-overflow-style: none;
+html,
+body {
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
 }
 
-*::-webkit-scrollbar {
-  display: none;
-  width: 0;
-  height: 0;
+a,
+button {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+:focus-visible {
+  outline: 2px solid #171717;
+  outline-offset: 2px;
+}
+
+/* 指で操作する端末だけスクロールバーを隠す。マウスでは続きがあると分かるように残す。 */
+@media (pointer: coarse) {
+  * {
+    scrollbar-width: none;
+  }
+
+  *::-webkit-scrollbar {
+    display: none;
+  }
 }

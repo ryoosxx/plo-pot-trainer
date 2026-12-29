@@ -1,6 +1,11 @@
-import type { Level } from '../../domain/types';
+import type { Level, MistakeKind } from '../../domain/types';
 import { localDateKey, todayKey } from '../../lib/format';
-import type { PersistMeta, SessionResult, SessionSummary } from '../../store/schema';
+import type {
+  DrillMode,
+  PersistMeta,
+  SessionResult,
+  SessionSummary,
+} from '../../store/schema';
 
 export interface LevelStat {
   level: Level;
@@ -23,7 +28,14 @@ export interface WeakCategory {
   total: number;
 }
 
+export interface MistakeStat {
+  kind: MistakeKind;
+  count: number;
+}
+
 export interface StatsSummary {
+  /** よくあるミス。多い順。原因不明は除く。 */
+  mistakes: MistakeStat[];
   totalQuestions: number;
   correctCount: number;
   accuracy: number | null;
@@ -35,6 +47,7 @@ export interface StatsSummary {
   weakTop3: WeakCategory[];
   todayTotal: number;
   todayCorrect: number;
+  todayAverageMs: number | null;
 }
 
 const LEVELS: Level[] = [1, 2, 3, 4, 5, 6];
@@ -48,33 +61,48 @@ function addDays(base: Date, delta: number): Date {
 }
 
 /**
- * 完了セッションだけを集計する。中断セッションは除外。
+ * 完了セッションだけを集計する。旧版が残した中断セッションは除外。
+ * mode を渡すと、その種類の問題だけを数える。
  */
 export function aggregateSessions(
   sessions: SessionResult[],
   meta: PersistMeta,
   now: Date,
+  mode: DrillMode | null = null,
 ): StatsSummary {
   const completed = sessions.filter((session) => session.completed);
   let totalQuestions = 0;
   let correctCount = 0;
   let timeSum = 0;
-  const levelTotals = new Map<Level, { total: number; correct: number; time: number }>();
+  const levelTotals = new Map<
+    Level,
+    { total: number; correct: number; time: number }
+  >();
   for (const level of LEVELS) {
     levelTotals.set(level, { total: 0, correct: 0, time: 0 });
   }
 
   const dayMap = new Map<string, { total: number; correct: number }>();
+  const mistakeCounts = new Map<MistakeKind, number>();
   const today = dateKey(now);
   let todayTotal = 0;
   let todayCorrect = 0;
+  let todayTime = 0;
 
   for (const session of completed) {
     for (const record of session.records) {
+      if (mode !== null && record.mode !== mode) continue;
       totalQuestions += 1;
       timeSum += record.elapsedMs;
       if (record.correct) correctCount += 1;
-      const bucket = levelTotals.get(record.level);
+      if (record.mistake !== null && record.mistake !== 'unknown') {
+        mistakeCounts.set(
+          record.mistake,
+          (mistakeCounts.get(record.mistake) ?? 0) + 1,
+        );
+      }
+      const bucket =
+        record.level === null ? undefined : levelTotals.get(record.level);
       if (bucket) {
         bucket.total += 1;
         bucket.time += record.elapsedMs;
@@ -87,6 +115,7 @@ export function aggregateSessions(
       dayMap.set(day, dayBucket);
       if (day === today) {
         todayTotal += 1;
+        todayTime += record.elapsedMs;
         if (record.correct) todayCorrect += 1;
       }
     }
@@ -107,11 +136,17 @@ export function aggregateSessions(
   for (let i = 13; i >= 0; i--) {
     const key = dateKey(addDays(now, -i));
     const bucket = dayMap.get(key) ?? { total: 0, correct: 0 };
-    last14Days.push({ date: key, total: bucket.total, correct: bucket.correct });
+    last14Days.push({
+      date: key,
+      total: bucket.total,
+      correct: bucket.correct,
+    });
   }
 
   const weakTop3 = byLevel
-    .filter((row) => row.total > 0 && row.accuracy !== null && row.averageMs !== null)
+    .filter(
+      (row) => row.total > 0 && row.accuracy !== null && row.averageMs !== null,
+    )
     .map((row) => ({
       level: row.level,
       accuracy: row.accuracy ?? 0,
@@ -121,7 +156,12 @@ export function aggregateSessions(
     .sort((a, b) => a.accuracy - b.accuracy || b.averageMs - a.averageMs)
     .slice(0, 3);
 
+  const mistakes = [...mistakeCounts]
+    .map(([kind, count]) => ({ kind, count }))
+    .sort((a, b) => b.count - a.count);
+
   return {
+    mistakes,
     totalQuestions,
     correctCount,
     accuracy: totalQuestions === 0 ? null : correctCount / totalQuestions,
@@ -133,6 +173,7 @@ export function aggregateSessions(
     weakTop3,
     todayTotal,
     todayCorrect,
+    todayAverageMs: todayTotal === 0 ? null : todayTime / todayTotal,
   };
 }
 

@@ -1,14 +1,17 @@
 import { analyze } from '../../domain/potLimit';
 import { breakdown, totalOf } from '../../domain/chips';
-import { scenarioHash, generateQuestion, nextToAct } from '../../domain/generator';
+import { generateQuestion, scenarioHash } from '../../domain/generator';
 import type { Level } from '../../domain/types';
 import { DEFAULT_SETTINGS } from '../../store/schema';
 import {
+  createDrillSource,
   eligibleLevels,
   generateChipQuestion,
+  generateHandQuestions,
   generateMaxRaiseQuestion,
-  generateSimQuestion,
   generateTripleQuestion,
+  rebuildQuestion,
+  toReviewItem,
 } from './generate';
 import { timesThree } from '../../domain/triple';
 
@@ -29,9 +32,7 @@ describe('generateDrill の答えは domain 関数と一致する', () => {
 
   it('最大レイズは analyze().maxRaiseTo', () => {
     const q = generateMaxRaiseQuestion(DEFAULT_SETTINGS, 11);
-    expect(q.raiseTo).toBe(analyze(q.scenario).maxRaiseTo);
-    expect(q.addChips).toBe(analyze(q.scenario).maxAddChips);
-    expect(q.answer).toBe(q.raiseTo);
+    expect(q.answer).toBe(analyze(q.scenario).maxRaiseTo);
   });
 
   it('保存された addChips 設定でも答えは raise-to', () => {
@@ -39,18 +40,57 @@ describe('generateDrill の答えは domain 関数と一致する', () => {
       { ...DEFAULT_SETTINGS, answerType: 'addChips' },
       11,
     );
-    expect(q.answer).toBe(q.raiseTo);
+    expect(q.answer).toBe(analyze(q.scenario).maxRaiseTo);
   });
 
-  it('実戦シミュレーションの答えは replay 後の analyze().maxRaiseTo', () => {
-    const q = generateSimQuestion(DEFAULT_SETTINGS, 13);
-    expect(q.answer).toBe(analyze(q.scenario).maxRaiseTo);
-    expect(q.interruptAt).toBe(q.scenario.actionLog.length);
+  it('1 ハンド通しの答えは、宣言された局面の analyze().maxRaiseTo', () => {
+    const questions = generateHandQuestions(DEFAULT_SETTINGS, 13);
+    expect(questions.length).toBeGreaterThanOrEqual(3);
+    questions.forEach((q, step) => {
+      expect(q.answer).toBe(analyze(q.scenario).maxRaiseTo);
+      expect(q.step).toBe(step);
+      expect(q.stepCount).toBe(questions.length);
+    });
+  });
+
+  it('復習の材料から同じ問題を作り直せる', () => {
+    for (let seed = 1; seed <= 100; seed++) {
+      const originals = [
+        generateMaxRaiseQuestion(
+          { ...DEFAULT_SETTINGS, levels: [1, 2, 3, 4, 5, 6] },
+          seed,
+        ),
+        generateChipQuestion(DEFAULT_SETTINGS, seed),
+        generateTripleQuestion(DEFAULT_SETTINGS, seed),
+        ...generateHandQuestions(DEFAULT_SETTINGS, seed),
+      ];
+      for (const question of originals) {
+        const rebuilt = rebuildQuestion(
+          toReviewItem(question, '2026-09-08T00:00:00.000Z'),
+        );
+        expect(rebuilt?.id).toBe(question.id);
+        expect(rebuilt?.answer).toBe(question.answer);
+      }
+    }
+  });
+
+  it('復習は指定した問題だけを出して終わる', () => {
+    const items = [3, 4].map((seed) =>
+      toReviewItem(
+        generateTripleQuestion(DEFAULT_SETTINGS, seed),
+        '2026-09-08T00:00:00.000Z',
+      ),
+    );
+    const source = createDrillSource('review', DEFAULT_SETTINGS, 1, [], items);
+    expect(source.total).toBe(2);
+    expect(source.next()?.id).toBe('triple-3');
+    expect(source.next()?.id).toBe('triple-4');
+    expect(source.next()).toBeNull();
   });
 
   it('3倍ドリルの答えは timesThree', () => {
     for (let seed = 1; seed <= 40; seed++) {
-      const q = generateTripleQuestion(seed);
+      const q = generateTripleQuestion(DEFAULT_SETTINGS, seed);
       expect(q.value).toBeGreaterThanOrEqual(14);
       expect(q.value).toBeLessThanOrEqual(99);
       expect(q.answer).toBe(timesThree(q.value));
@@ -75,34 +115,13 @@ describe('generateDrill の答えは domain 関数と一致する', () => {
   });
 });
 
-describe('P1-2 実戦モードの切る位置', () => {
-  it(
-    '3000 問でポスト後かつ次の行動者の手番',
-    () => {
-      for (let seed = 1; seed <= 3000; seed++) {
-        const q = generateSimQuestion(DEFAULT_SETTINGS, seed);
-        expect(q.interruptAt).toBe(q.scenario.actionLog.length);
-        if (q.scenario.street === 'preflop') {
-          const posted = new Set(
-            q.scenario.actionLog
-              .filter((entry) => entry.type === 'post')
-              .map((entry) => entry.seat),
-          );
-          expect(posted.has('SB')).toBe(true);
-          expect(posted.has('BB')).toBe(true);
-        }
-        expect(nextToAct(q.scenario)).toBe(q.scenario.heroSeat);
-        const hero = q.scenario.seats.find((seat) => seat.id === q.scenario.heroSeat);
-        expect(hero?.folded).toBe(false);
-      }
-    },
-    60_000,
-  );
-});
-
 describe('P1-4 出題設定', () => {
   it('straddle none では Lv3 を出題対象から外す', () => {
-    const settings = { ...DEFAULT_SETTINGS, straddle: 'none' as const, levels: [1, 2, 3] as Level[] };
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      straddle: 'none' as const,
+      levels: [1, 2, 3] as Level[],
+    };
     expect(eligibleLevels(settings)).toEqual([1, 2]);
     for (let seed = 1; seed <= 40; seed++) {
       expect(generateMaxRaiseQuestion(settings, seed).level).not.toBe(3);
@@ -113,42 +132,60 @@ describe('P1-4 出題設定', () => {
     const settings = { ...DEFAULT_SETTINGS, levels: [4, 5, 6] as Level[] };
     expect(eligibleLevels(settings)).toEqual([4, 5, 6]);
     for (let seed = 1; seed <= 40; seed++) {
-      expect(generateMaxRaiseQuestion(settings, seed).level).toBeGreaterThanOrEqual(4);
+      expect(
+        generateMaxRaiseQuestion(settings, seed).level,
+      ).toBeGreaterThanOrEqual(4);
     }
   });
 });
 
-describe('P2-1 重複排除とバリエーション', () => {
-  it(
-    'Lv1〜3 混合 20 問セッション 300 回でハッシュ重複 0',
-    () => {
-      const settings = {
-        ...DEFAULT_SETTINGS,
-        levels: [1, 2, 3] as Level[],
-        questionCount: 20 as const,
-      };
-      for (let sess = 0; sess < 300; sess++) {
-        const hashes: string[] = [];
-        const recent: string[] = [];
-        for (let i = 0; i < 20; i++) {
-          const q = generateMaxRaiseQuestion(settings, sess * 1000 + i + 1, [], recent);
-          const hash = scenarioHash(q.scenario);
-          expect(hashes).not.toContain(hash);
-          hashes.push(hash);
-          recent.push(hash);
-          if (recent.length > 30) recent.shift();
-        }
-      }
-    },
-    120_000,
-  );
+describe('Lv5 の人数', () => {
+  it('フォールドした席がある、少人数のポットも出る', () => {
+    const live = new Set<number>();
+    for (let seed = 1; seed <= 200; seed++) {
+      const q = generateMaxRaiseQuestion(
+        { ...DEFAULT_SETTINGS, levels: [5] },
+        seed,
+      );
+      live.add(q.scenario.seats.filter((seat) => !seat.folded).length);
+    }
+    expect([...live].some((count) => count <= 3)).toBe(true);
+    expect(live.size).toBeGreaterThanOrEqual(4);
+  });
+});
 
-  it(
-    'Lv5 の前ポットが 10 種類以上',
-    () => {
-      const pots = new Set<number>();
-      for (let seed = 1; seed <= 400; seed++) {
-        const q = generateQuestion(5, {
+describe('P2-1 重複排除とバリエーション', () => {
+  it('Lv1〜3 混合 20 問セッション 300 回でハッシュ重複 0', () => {
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      levels: [1, 2, 3] as Level[],
+      questionCount: 20 as const,
+    };
+    for (let sess = 0; sess < 300; sess++) {
+      const hashes: string[] = [];
+      const recent: string[] = [];
+      for (let i = 0; i < 20; i++) {
+        const q = generateMaxRaiseQuestion(
+          settings,
+          sess * 1000 + i + 1,
+          [],
+          recent,
+        );
+        const hash = scenarioHash(q.scenario);
+        expect(hashes).not.toContain(hash);
+        hashes.push(hash);
+        recent.push(hash);
+        if (recent.length > 30) recent.shift();
+      }
+    }
+  }, 120_000);
+
+  it('Lv5 の前ポットが 10 種類以上', () => {
+    const pots = new Set<number>();
+    for (let seed = 1; seed <= 400; seed++) {
+      const q = generateQuestion(
+        5,
+        {
           stake: {
             sb: 1,
             bb: 2,
@@ -158,12 +195,11 @@ describe('P2-1 重複排除とバリエーション', () => {
           },
           tableSize: 6,
           straddle: 'double',
-        }, seed);
-        pots.add(q.scenario.potBefore);
-      }
-      expect(pots.size).toBeGreaterThanOrEqual(10);
-    },
-    30_000,
-  );
+        },
+        seed,
+      );
+      pots.add(q.scenario.potBefore);
+    }
+    expect(pots.size).toBeGreaterThanOrEqual(10);
+  }, 30_000);
 });
-

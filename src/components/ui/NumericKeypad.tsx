@@ -1,66 +1,84 @@
 import { strings } from '../../lib/strings';
 
+const ROW_KEYS = [
+  ['1', '2', '3'],
+  ['4', '5', '6'],
+  ['7', '8', '9'],
+] as const;
+
+const KEY_CLASS =
+  'rounded-md border border-stroke bg-background text-xl font-medium tabular-nums active:bg-stroke';
+
+/** 右手の親指で「決定」まで届くよう、操作キーを右端の列に置く。 */
 export function NumericKeypad({
+  disabled = false,
+  submitLabel = strings.quiz.submit,
+  submitDisabled = false,
   onDigit,
-  onDoubleZero,
   onBackspace,
+  onClear,
   onSubmit,
 }: {
-  onDigit: (digit: string) => void;
-  onDoubleZero: () => void;
+  disabled?: boolean;
+  submitLabel?: string;
+  submitDisabled?: boolean;
+  onDigit: (digits: string) => void;
   onBackspace: () => void;
+  onClear: () => void;
   onSubmit: () => void;
 }) {
-  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9'] as const;
-  const keyClass =
-    'min-h-14 rounded-md border border-stroke text-xl font-medium tabular-nums';
+  const digit = (value: string, extra = '') => (
+    <button
+      key={value}
+      type="button"
+      disabled={disabled}
+      data-testid={`key-${value}`}
+      className={`${KEY_CLASS} ${extra}`}
+      onClick={() => onDigit(value)}
+    >
+      {value}
+    </button>
+  );
   return (
-    <div className="space-y-2">
-      <div className="grid grid-cols-3 gap-1.5">
-        {keys.map((key) => (
-          <button
-            key={key}
-            type="button"
-            data-testid={`key-${key}`}
-            className={keyClass}
-            onClick={() => onDigit(key)}
-          >
-            {key}
-          </button>
-        ))}
-        <button
-          type="button"
-          data-testid="key-0"
-          className={keyClass}
-          onClick={() => onDigit('0')}
-        >
-          0
-        </button>
-        <button
-          type="button"
-          data-testid="key-00"
-          className={keyClass}
-          onClick={onDoubleZero}
-        >
-          00
-        </button>
-        <button
-          type="button"
-          data-testid="key-back"
-          className="min-h-14 rounded-md border border-stroke text-xl font-medium"
-          onClick={onBackspace}
-        >
-          ←
-        </button>
-      </div>
+    <div
+      className={`grid auto-rows-[clamp(44px,8.6dvh,64px)] grid-cols-4 gap-1.5 touch-manipulation ${
+        disabled ? 'opacity-40' : ''
+      }`}
+    >
+      {ROW_KEYS[0].map((key) => digit(key))}
       <button
         type="button"
+        disabled={disabled}
+        data-testid="key-back"
+        aria-label={strings.quiz.backspaceLabel}
+        className={KEY_CLASS}
+        onClick={onBackspace}
+      >
+        ←
+      </button>
+      {ROW_KEYS[1].map((key) => digit(key))}
+      <button
+        type="button"
+        disabled={disabled}
+        data-testid="key-clear"
+        aria-label={strings.quiz.clearLabel}
+        className={KEY_CLASS}
+        onClick={onClear}
+      >
+        {strings.quiz.clear}
+      </button>
+      {ROW_KEYS[2].map((key) => digit(key))}
+      <button
+        type="button"
+        disabled={disabled || submitDisabled}
         data-testid="key-submit"
-        className="min-h-14 w-full rounded-md bg-ink text-background text-base font-medium"
+        className="row-span-2 rounded-md bg-ink text-base font-bold text-background active:opacity-80 disabled:bg-stroke disabled:text-muted"
         onClick={onSubmit}
       >
-        {strings.quiz.submitSeats}
+        {submitLabel}
       </button>
+      {digit('0', 'col-span-2')}
+      {digit('00')}
     </div>
   );
 }

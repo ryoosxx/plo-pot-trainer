@@ -6,7 +6,11 @@ export const SETTINGS_KEY = 'plo-trainer:settings:v1';
 export const SESSIONS_KEY = 'plo-trainer:sessions:v1';
 export const META_KEY = 'plo-trainer:meta:v1';
 export const SUMMARIES_KEY = 'plo-trainer:summaries:v1';
+export const REVIEW_KEY = 'plo-trainer:review:v1';
 export const MAX_SUMMARIES = 500;
+export const MAX_REVIEW_ITEMS = 100;
+/** カスタムレートの上限。答えがキーパッドの桁数に収まる範囲。 */
+export const MAX_BB = 10_000;
 
 export type AnswerType = 'raiseTo' | 'addChips' | 'both';
 export type StraddleMode = 'none' | 'single' | 'double';
@@ -14,17 +18,21 @@ export type QuestionCount = 10 | 20 | 50 | 0;
 export type TimeLimitSec = 0 | 10 | 15 | 20;
 export type ChipPreset = 'jp' | 'us' | 'custom';
 export type RatePreset =
-  | '1/2'
-  | '1/3'
-  | '2/5'
-  | '5/5'
-  | '100/200'
-  | '200/400'
-  | '500/1000'
-  | 'custom';
-export type QuizMode = 'max-raise' | 'chips' | 'sim' | 'triple';
+  '1/2' | '1/3' | '2/5' | '5/5' | '100/200' | '200/400' | '500/1000' | 'custom';
+/** 1 問ごとの種類。 */
+export type DrillMode = 'max-raise' | 'chips' | 'sim' | 'triple';
+/** セッションの種類。review は間違えた問題の解き直し（中身は DrillMode の混在）。 */
+export type QuizMode = DrillMode | 'review';
+export type RevealSpeed = 'slow' | 'normal' | 'fast' | 'instant';
 
-export function isQuizMode(value: unknown): value is QuizMode {
+export const REVEAL_SPEEDS: readonly RevealSpeed[] = [
+  'slow',
+  'normal',
+  'fast',
+  'instant',
+];
+
+export function isDrillMode(value: unknown): value is DrillMode {
   return (
     value === 'max-raise' ||
     value === 'chips' ||
@@ -33,6 +41,13 @@ export function isQuizMode(value: unknown): value is QuizMode {
   );
 }
 
+export function isQuizMode(value: unknown): value is QuizMode {
+  return value === 'review' || isDrillMode(value);
+}
+
+export function isRevealSpeed(value: unknown): value is RevealSpeed {
+  return REVEAL_SPEEDS.some((speed) => speed === value);
+}
 
 export interface Settings {
   schemaVersion: typeof SCHEMA_VERSION;
@@ -51,6 +66,9 @@ export interface Settings {
   chipDenoms: Chips[];
   sound: boolean;
   vibe: boolean;
+  revealSpeed: RevealSpeed;
+  /** 正解したら自動で次の問題へ進む。 */
+  autoNext: boolean;
 }
 
 export interface PersistMeta {
@@ -62,11 +80,13 @@ export interface PersistMeta {
 export interface AnswerRecord {
   questionId: string;
   seed: number;
-  level: Level;
-  mode: QuizMode;
+  /** レベルのない種類（1 ハンド通し・チップ・3 倍）は null。 */
+  level: Level | null;
+  mode: DrillMode;
   answer: Chips;
   input: Chips;
   correct: boolean;
+  /** 考えた時間。アクションを順に見せている間は含まない。 */
   elapsedMs: number;
   timedOut: boolean;
   mistake: MistakeKind | null;
@@ -90,6 +110,24 @@ export interface SessionResult {
   completed: boolean;
   records: AnswerRecord[];
   settingsSnapshot: Settings;
+}
+
+/** 出題を作り直すのに必要な設定。 */
+export type DrillSettings = Pick<
+  Settings,
+  'sb' | 'bb' | 'unit' | 'ante' | 'anteType' | 'straddle' | 'chipDenoms'
+>;
+
+/** 間違えた問題。問題文そのものではなく、作り直すための材料だけを持つ。 */
+export interface ReviewItem {
+  id: string;
+  mode: DrillMode;
+  level: Level | null;
+  seed: number;
+  /** 1 ハンド通しで何番目の「ポット」か。それ以外は 0。 */
+  step: number;
+  settings: DrillSettings;
+  addedAt: string;
 }
 
 export const JP_DENOMS: Chips[] = [100, 500, 1000, 5000, 10000];
@@ -126,6 +164,8 @@ export const DEFAULT_SETTINGS: Settings = {
   chipDenoms: [...JP_DENOMS],
   sound: true,
   vibe: true,
+  revealSpeed: 'normal',
+  autoNext: false,
 };
 
 export function clampLevel(value: number): Level {
@@ -181,4 +221,50 @@ export function gcd(a: number, b: number): number {
 
 export function unitOf(sb: Chips, bb: Chips): Chips {
   return gcd(sb, bb);
+}
+
+export type RateProblem = 'empty' | 'bb-below-sb' | 'bb-too-large';
+
+/** カスタムレートとして保存できない理由。保存できるなら null。 */
+export function rateProblem(sb: Chips, bb: Chips): RateProblem | null {
+  if (!Number.isInteger(sb) || !Number.isInteger(bb) || sb <= 0 || bb <= 0) {
+    return 'empty';
+  }
+  if (bb < sb) return 'bb-below-sb';
+  if (bb > MAX_BB) return 'bb-too-large';
+  return null;
+}
+
+export type StakeSettings = Pick<
+  Settings,
+  'sb' | 'bb' | 'unit' | 'ante' | 'anteType'
+>;
+
+export function defaultAnte(anteType: AnteType, bb: Chips, unit: Chips): Chips {
+  if (anteType === 'none') return 0;
+  return anteType === 'bb' ? bb : unit;
+}
+
+/**
+ * 出題できるレートに整える。SB は BB 以下、アンティは最小チップの倍数。
+ * 崩れたままだと問題を作れず、出題画面が開けなくなる。
+ */
+export function normalizeStake(
+  sb: Chips,
+  bb: Chips,
+  anteType: AnteType,
+  ante: Chips,
+): StakeSettings {
+  const safeBb = bb > 0 ? bb : DEFAULT_SETTINGS.bb;
+  const safeSb =
+    sb > 0 ? Math.min(sb, safeBb) : Math.min(DEFAULT_SETTINGS.sb, safeBb);
+  const unit = unitOf(safeSb, safeBb);
+  const usable = anteType !== 'none' && ante > 0 && ante % unit === 0;
+  return {
+    sb: safeSb,
+    bb: safeBb,
+    unit,
+    anteType,
+    ante: usable ? ante : defaultAnte(anteType, safeBb, unit),
+  };
 }

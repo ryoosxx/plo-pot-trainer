@@ -7,11 +7,14 @@ import {
   RATE_PRESETS,
   SETTINGS_KEY,
   US_DENOMS,
+  defaultAnte,
   levelsFromTo,
-  unitOf,
+  normalizeStake,
+  rateProblem,
   type ChipPreset,
   type QuestionCount,
   type RatePreset,
+  type RevealSpeed,
   type Settings,
   type StraddleMode,
   type TimeLimitSec,
@@ -24,8 +27,8 @@ import {
 import { usePersistNoticeStore } from './notice';
 
 interface SettingsState extends Settings {
-  patch: (partial: Partial<Settings>) => void;
-  setRatePreset: (preset: RatePreset) => void;
+  setRatePreset: (preset: Exclude<RatePreset, 'custom'>) => void;
+  /** SB・BB を保存する。BB が SB 未満など、使えない組み合わせは保存しない。 */
   setCustomRate: (sb: number, bb: number) => void;
   setAnteType: (anteType: AnteType) => void;
   setAnte: (ante: number) => void;
@@ -36,9 +39,14 @@ interface SettingsState extends Settings {
   setChipPreset: (chipPreset: Exclude<ChipPreset, 'custom'>) => void;
   setSound: (sound: boolean) => void;
   setVibe: (vibe: boolean) => void;
+  setRevealSpeed: (revealSpeed: RevealSpeed) => void;
+  setAutoNext: (autoNext: boolean) => void;
 }
 
-function applyDecodeNotice(notice: PersistNoticeKind | null, error: unknown): void {
+function applyDecodeNotice(
+  notice: PersistNoticeKind | null,
+  error: unknown,
+): void {
   if (notice) usePersistNoticeStore.getState().notify(notice, error);
 }
 
@@ -46,39 +54,29 @@ export const useSettingsStore = create<SettingsState>()(
   persist(
     (set, get) => ({
       ...DEFAULT_SETTINGS,
-      patch: (partial) => set(partial),
       setRatePreset: (preset) => {
-        if (preset === 'custom') {
-          set({ ratePreset: 'custom' });
-          return;
-        }
         const found = RATE_PRESETS.find((item) => item.id === preset);
         if (!found) return;
         set({
           ratePreset: preset,
-          sb: found.sb,
-          bb: found.bb,
-          unit: unitOf(found.sb, found.bb),
+          // アンティはレートに合わせて既定額へ戻す（桁が変わると出題できない）
+          ...normalizeStake(found.sb, found.bb, get().anteType, 0),
         });
       },
       setCustomRate: (sb, bb) => {
-        if (sb <= 0 || bb <= 0) return;
+        if (rateProblem(sb, bb) !== null) return;
         set({
           ratePreset: 'custom',
-          sb,
-          bb,
-          unit: unitOf(sb, bb),
+          ...normalizeStake(sb, bb, get().anteType, 0),
         });
       },
       setAnteType: (anteType) => {
-        if (anteType === 'none') {
-          set({ anteType, ante: 0 });
-          return;
-        }
-        const ante = anteType === 'bb' ? get().bb : get().unit;
-        set({ anteType, ante });
+        set({ anteType, ante: defaultAnte(anteType, get().bb, get().unit) });
       },
-      setAnte: (ante) => set({ ante }),
+      setAnte: (ante) => {
+        const { sb, bb, anteType } = get();
+        set(normalizeStake(sb, bb, anteType, ante));
+      },
       setStraddle: (straddle) => set({ straddle }),
       setLevelRange: (min, max) => {
         const next = levelsFromTo(min, max);
@@ -102,6 +100,8 @@ export const useSettingsStore = create<SettingsState>()(
       },
       setSound: (sound) => set({ sound }),
       setVibe: (vibe) => set({ vibe }),
+      setRevealSpeed: (revealSpeed) => set({ revealSpeed }),
+      setAutoNext: (autoNext) => set({ autoNext }),
     }),
     {
       name: SETTINGS_KEY,
@@ -135,10 +135,13 @@ export const useSettingsStore = create<SettingsState>()(
         questionCount: state.questionCount,
         answerType: 'raiseTo' as const,
         timeLimitSec: state.timeLimitSec,
-        chipPreset: state.chipPreset === 'us' ? ('us' as const) : ('jp' as const),
+        chipPreset:
+          state.chipPreset === 'us' ? ('us' as const) : ('jp' as const),
         chipDenoms: state.chipDenoms,
         sound: state.sound,
         vibe: state.vibe,
+        revealSpeed: state.revealSpeed,
+        autoNext: state.autoNext,
       }),
     },
   ),

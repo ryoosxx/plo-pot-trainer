@@ -1,8 +1,7 @@
 import { analyze } from '../potLimit';
 import { maxContribution, nextLastRaiseSize } from '../lastRaise';
 import type { ActionEntry, Chips, Scenario, SeatId } from '../types';
-import { isVoluntary } from './simCut';
-import { streetActionOrder } from './order';
+import { isVoluntary, straddleCountOf, streetActionOrder } from './order';
 
 function isValidAmount(n: number, unit: Chips): boolean {
   return Number.isInteger(n) && n >= 0 && n % unit === 0;
@@ -14,7 +13,10 @@ function amountsOk(scenario: Scenario, unit: Chips): boolean {
   if (!isValidAmount(scenario.stake.sb, unit)) return false;
   if (!isValidAmount(scenario.stake.bb, unit)) return false;
   if (!isValidAmount(scenario.stake.ante, unit)) return false;
-  if (!isValidAmount(scenario.lastRaiseSize, unit) && scenario.lastRaiseSize !== 0) {
+  if (
+    !isValidAmount(scenario.lastRaiseSize, unit) &&
+    scenario.lastRaiseSize !== 0
+  ) {
     return false;
   }
 
@@ -102,14 +104,6 @@ function applyEntry(
   }
 }
 
-function straddleCountOf(scenario: Scenario): number {
-  let n = 0;
-  for (const entry of scenario.actionLog) {
-    if (entry.type === 'straddle') n += 1;
-  }
-  return n;
-}
-
 function nextLive(
   order: readonly SeatId[],
   after: SeatId | null,
@@ -141,7 +135,11 @@ export function foldedAtStreetStart(scenario: Scenario): Set<SeatId> {
 
 function validateActionSequence(scenario: Scenario): boolean {
   const ids = scenario.seats.map((seat) => seat.id);
-  const order = streetActionOrder(ids, scenario.street, straddleCountOf(scenario));
+  const order = streetActionOrder(
+    ids,
+    scenario.street,
+    straddleCountOf(scenario),
+  );
   const folded = foldedAtStreetStart(scenario);
   let expect: SeatId | null = null;
   let started = false;
@@ -164,7 +162,7 @@ function validateActionSequence(scenario: Scenario): boolean {
 
 function validateRaiseHistory(scenario: Scenario): boolean {
   const contributions: Partial<Record<SeatId, Chips>> = {};
-  const folded = new Set<SeatId>();
+  const folded = foldedAtStreetStart(scenario);
   let lastRaiseSize = 0;
 
   for (const entry of scenario.actionLog) {
@@ -215,12 +213,8 @@ export function validateScenario(scenario: Scenario): boolean {
   const result = analyze(scenario);
   if (result.maxRaiseTo < result.minRaiseTo) return false;
 
-  const shortcut =
-    3 * result.currentBet +
-    (result.totalPot - result.currentBet - result.heroInvested);
-  const unclamped =
-    result.heroInvested + result.totalPot + 2 * result.toCall;
-  if (shortcut !== unclamped) return false;
+  const shortcut = result.tripleBet + result.trail;
+  if (shortcut !== result.uncappedRaiseTo) return false;
 
   if (result.isAllIn) {
     if (result.maxRaiseTo >= shortcut) return false;

@@ -43,3 +43,25 @@ export function replayLog(base: Scenario, count: number): Scenario {
     })),
   };
 }
+
+/** ブラインドのポスト（とその前のアンティ）までの件数。ここまでは最初から場に置いておく。 */
+function postedCount(scenario: Scenario): number {
+  let count = 0;
+  for (const entry of scenario.actionLog) {
+    if (entry.type !== 'ante' && entry.type !== 'post') break;
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * 1 アクションずつ見せるための局面の列。最後の要素が出題局面になる。
+ * 例: SB/BB ポスト → UTG レイズ → MP コール なら 3 コマ。
+ */
+export function revealFrames(scenario: Scenario): Scenario[] {
+  const frames: Scenario[] = [];
+  for (let i = postedCount(scenario); i <= scenario.actionLog.length; i++) {
+    frames.push(replayLog(scenario, i));
+  }
+  return frames;
+}
